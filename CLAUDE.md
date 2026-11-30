@@ -44,12 +44,12 @@ test/
 - **ESM-only**: All code uses ES modules; no CJS output
 - **Bin-only package**: no `main`, and `tsconfig.build.json` emits JavaScript without declaration files — not meant to be imported as a library
 - **Tarball allowlist**: `files` ships only `dist/` (npm adds `package.json`, `README.md` and `LICENSE`); `.github/scripts/pack-check.mjs` fails CI on any other path
-- **Native TypeScript**: Node runs `.ts` directly via type stripping, so relative imports must use `.ts` and `tsc` rewrites them to `.js` on build; `erasableSyntaxOnly` and `verbatimModuleSyntax` reject code Node cannot strip
+- **Native TypeScript**: Node runs `.ts` directly via type stripping, so relative imports use `.ts` and `tsc` rewrites them to `.js` on build; `erasableSyntaxOnly` and `verbatimModuleSyntax` reject code Node cannot strip
 - **Native test runner**: `node --test` with no loader; no Jest/Vitest
 - **Few runtime dependencies**: `dependencies` in `package.json` is the full list; prefer a Node built-in to adding one
 - **Audit overrides**: entries in `package.json` `overrides` force patched versions upstream has not adopted
   - The `npm@11` entry aliases `@semantic-release/npm`'s `npm` dependency to the inert `ms`, because npm's bundled `glob` and `minimatch` cannot be overridden
-  - The plugin then runs the first `npm` on the search path, which must be >= 11.5.1 for trusted publishing
+  - The plugin then runs the first `npm` on the search path, and npm 11.5.1 is the required minimum for trusted publishing
   - To undo the alias, delete the override and the `node_modules/@semantic-release/npm/node_modules/npm` lockfile entry, then run `npm install`
 - **Tools via config packages**: `prettier`, `eslint`, `markdownlint`, `semantic-release` and the `@semantic-release/*` plugins are not declared here; they are hoisted from the `@ivuorinen/*` config packages
 - **Lockfile auto-detection**: `src/parsers/detect.ts` picks the right parser

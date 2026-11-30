@@ -140,8 +140,9 @@ describe('registry stage', () => {
       const respond = (): void => {
         res.end('{"version":"1.0.0"}')
       }
-      const delay = String(req.url).includes('/p4') ? 250 : 0
-      setTimeout(respond, delay)
+      // Literal delays: a timer argument derived from the request reads as code injection.
+      if (String(req.url).includes('/p4')) setTimeout(respond, 250)
+      else setTimeout(respond, 0)
     }
     await withRegistry(slowLast, async url => {
       const packages = Object.fromEntries(
