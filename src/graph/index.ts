@@ -53,9 +53,9 @@ export function filterReadsManifest(lockfileType: LockfileType): boolean {
  * @param {string} lockfileContent Raw lockfile content.
  * @param {LockfileType} lockfileType The lockfile format.
  * @returns {Package[]} The packages without the dev-only ones.
- * @throws {Error} If the lockfile is malformed, a Yarn workspace member's package.json
- * is unusable, or Yarn Classic's workspaces field is not a list of patterns: dropping
- * that member would hide its production dependencies.
+ * @throws {Error} If the lockfile is malformed, a Yarn project's or workspace member's
+ * package.json is unusable, or Yarn Classic's workspaces field is not a list of
+ * patterns: dropping that manifest would hide its production dependencies.
  */
 export function filterDevPackages(
   packages: Package[],

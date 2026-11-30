@@ -11,10 +11,13 @@ import { after, describe, it, mock } from 'node:test'
 // out of these tests. npm reads its variables in any case, and sets some itself
 // when it runs the test script.
 const USERCONFIG_ENV = 'npm_config_userconfig'
+const GLOBALCONFIG_ENV = 'npm_config_globalconfig'
+const PREFIX_ENV = 'npm_config_prefix'
 for (const name of Object.keys(process.env)) {
   if (name.toLowerCase().startsWith('npm_config_')) delete process.env[name]
 }
 process.env[USERCONFIG_ENV] = '/nonexistent/.npmrc'
+process.env[GLOBALCONFIG_ENV] = '/nonexistent/npmrc'
 const cacheRoot = mkdtempSync(join(tmpdir(), 'semver-ranger-client-'))
 process.env.XDG_CACHE_HOME = cacheRoot
 // The cache directory holds no .npmrc, so it doubles as a bare project.
@@ -649,6 +652,117 @@ describe('.npmrc registries', () => {
     }
   })
 
+  // Regression: only the user and project files were read, so a scope configured
+  // with `npm config set --global` was looked up on the default registry.
+  it('reads the global npmrc beneath the user and project files', async () => {
+    const { readRegistries } = await import('../../src/registry/client.ts')
+    const global = join(root, 'global-npmrc')
+    writeFileSync(
+      global,
+      '@g:registry=https://global.example.com/\nregistry=https://global-default.example.com/\n'
+    )
+    const user = join(root, 'over-global-npmrc')
+    writeFileSync(user, 'registry=https://user.example.com/\n')
+    process.env[GLOBALCONFIG_ENV] = global
+    process.env[USERCONFIG_ENV] = user
+    try {
+      const found = readRegistries(join(root, 'no-project-npmrc'))
+      assert.strictEqual(found.get('@g:registry'), 'https://global.example.com/')
+      assert.strictEqual(found.get('registry'), 'https://user.example.com/')
+    } finally {
+      process.env[GLOBALCONFIG_ENV] = '/nonexistent/npmrc'
+      process.env[USERCONFIG_ENV] = '/nonexistent/.npmrc'
+    }
+  })
+
+  /**
+   * Reads the registries with npm's global npmrc located from the prefix, as when
+   * npm names no globalconfig, and restores the process afterwards.
+   * @param {string} prefix Where the global npmrc is written, under `etc`.
+   * @param {Function} arrange Points the process at that prefix.
+   * @returns {Promise<string | undefined>} The scope registry read from the file.
+   */
+  async function viaPrefix(prefix: string, arrange: () => void): Promise<string | undefined> {
+    const { readRegistries } = await import('../../src/registry/client.ts')
+    mkdirSync(join(prefix, 'etc'), { recursive: true })
+    writeFileSync(join(prefix, 'etc', 'npmrc'), '@p:registry=https://prefix.example.com/\n')
+    const { execPath, platform } = process
+    const PREFIX = process.env.PREFIX
+    delete process.env[GLOBALCONFIG_ENV]
+    delete process.env.PREFIX
+    try {
+      arrange()
+      return readRegistries(join(root, 'no-project-npmrc')).get('@p:registry')
+    } finally {
+      process.execPath = execPath
+      Object.defineProperty(process, 'platform', { value: platform })
+      if (typeof PREFIX === 'undefined') delete process.env.PREFIX
+      else process.env.PREFIX = PREFIX
+      delete process.env[PREFIX_ENV]
+      process.env[GLOBALCONFIG_ENV] = '/nonexistent/npmrc'
+    }
+  }
+
+  const locations: [string, (prefix: string) => void][] = [
+    [PREFIX_ENV, prefix => (process.env[PREFIX_ENV] = prefix)],
+    ['PREFIX', prefix => (process.env.PREFIX = prefix)],
+    [
+      'the directory above the Node binary',
+      prefix => (process.execPath = join(prefix, 'bin', 'node'))
+    ],
+    [
+      "the Node binary's directory on Windows",
+      prefix => {
+        Object.defineProperty(process, 'platform', { value: 'win32' })
+        process.execPath = join(prefix, 'node.exe')
+      }
+    ]
+  ]
+  for (const [index, [label, arrange]] of locations.entries()) {
+    it(`finds the global npmrc under ${label}`, async () => {
+      const prefix = join(root, `prefix-${index}`)
+      assert.strictEqual(
+        await viaPrefix(prefix, () => arrange(prefix)),
+        'https://prefix.example.com/'
+      )
+    })
+  }
+
+  // Regression: `${VAR}` was used as written, so a registry configured through the
+  // environment failed every lookup for its scope.
+  it('expands environment references as npm does', async () => {
+    const { readRegistries } = await import('../../src/registry/client.ts')
+    const dir = join(root, 'env-references')
+    mkdirSync(dir)
+    writeFileSync(
+      join(dir, '.npmrc'),
+      [
+        '@set:registry=${SR_TEST_HOST}/npm/',
+        '@unset:registry=https://${SR_TEST_UNSET}/',
+        '@optional:registry=https://r${SR_TEST_UNSET?}.example.com/',
+        '@escaped:registry=\\${SR_TEST_HOST}',
+        '@doubled:registry=\\\\${SR_TEST_HOST}',
+        '@${SR_TEST_SCOPE}:registry=https://scoped.example.com/'
+      ].join('\n')
+    )
+    process.env.SR_TEST_HOST = 'https://env.example.com'
+    process.env.SR_TEST_SCOPE = 'from-env'
+    try {
+      const found = readRegistries(dir)
+      assert.deepStrictEqual(Object.fromEntries(found), {
+        '@set:registry': 'https://env.example.com/npm/',
+        '@unset:registry': 'https://${SR_TEST_UNSET}/',
+        '@optional:registry': 'https://r.example.com/',
+        '@escaped:registry': '${SR_TEST_HOST}',
+        '@doubled:registry': '\\https://env.example.com',
+        '@from-env:registry': 'https://scoped.example.com/'
+      })
+    } finally {
+      delete process.env.SR_TEST_HOST
+      delete process.env.SR_TEST_SCOPE
+    }
+  })
+
   it('uses the default registry from .npmrc when the environment has none', async () => {
     const { registryFor } = await import('../../src/registry/client.ts')
     const registries = new Map([['registry', 'https://mirror.example.com/']])
@@ -784,6 +898,31 @@ describe('registry requests', () => {
     )
   })
 
+  // Regression: one stall count for the run let a dead scoped registry stop the
+  // lookups of packages that a responsive registry would have answered for.
+  it('stops only the registry that stalled', async () => {
+    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const project = mkdtempSync(join(tmpdir(), 'semver-ranger-stall-scope-'))
+    writeFileSync(join(project, '.npmrc'), '@dead:registry=https://dead.example/\n')
+    const dead = pkgs('@dead/x', 12)
+    const live = pkgs('live', 4)
+    const answering = async (input: unknown) =>
+      String(input).startsWith('https://dead.example/')
+        ? await timeout()
+        : { ok: false, status: 404 }
+    try {
+      await withFetch(answering, async () => {
+        const result = await resolveRegistry([...dead, ...live], {
+          offline: false,
+          projectDir: project
+        })
+        assert.deepStrictEqual(result.skipped, dead.slice(11))
+      })
+    } finally {
+      rmSync(project, { recursive: true, force: true })
+    }
+  })
+
   it('counts only consecutive stalled packages', async () => {
     const { resolveRegistry } = await import('../../src/registry/client.ts')
     // Seven packages time out, one answers, seven more time out: fourteen stalled,
@@ -877,17 +1016,17 @@ describe('registry requests', () => {
       fetched.push(String(input))
       return { ok: false, status: 404 }
     }
-    const [broken, ...rest] = pkgs('throws', 6)
+    const packages = pkgs('throws', 6).map((pkg, index) =>
+      index === 4 ? { ...pkg, name: 123 as never } : pkg
+    )
     await withFetch(record, async () => {
-      await assert.rejects(
-        resolveRegistry([{ ...broken, name: 123 as never }, ...rest], online),
-        TypeError
-      )
+      await assert.rejects(resolveRegistry(packages, online), TypeError)
     })
-    // The three packages started beside the broken one finish; none after them start.
+    // The fifth package goes to the first worker to free up, while three others are
+    // still fetching. Those finish; the sixth never starts.
     assert.deepStrictEqual(
       [...new Set(fetched.map(url => /throws-\d+-(\d+)/u.exec(url)?.[1]))].toSorted(),
-      ['1', '2', '3']
+      ['0', '1', '2', '3']
     )
   })
 

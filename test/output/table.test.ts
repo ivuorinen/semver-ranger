@@ -281,7 +281,7 @@ describe('renderOutput complete report', () => {
     latestInvalidRanges: []
   }
   const packages: Package[] = [
-    { name: 'express', version: '4.18.2' },
+    { name: 'express', version: '4.18.2', latest: { version: '5.0.0' } },
     { name: 'legacy', version: '1.0.0' },
     { name: 'free', version: '1.0.0', latest: { version: '2.1.0' } }
   ]
@@ -333,10 +333,42 @@ describe('renderOutput complete report', () => {
       '',
       '  All packages (no constraint declared):',
       HEADINGS,
-      row('express', '4.18.2', '—', '—'),
+      row('express', '4.18.2', '5.0.0', '—'),
       row('legacy', '1.0.0', '—', '—'),
       SEP
     ])
+  })
+
+  // Regression: the latest column was looked up by name, so a file copy of `a`
+  // showed the registry copy's latest release as its own.
+  it("shows each row's own latest release, or none for a copy with none", () => {
+    const target: AnalysisTarget = {
+      name: 'node',
+      source: 'engines',
+      ranges: [
+        { package: 'a', version: '1.0.0', range: '>=18' },
+        { package: 'a', version: '2.0.0', range: '>=20' }
+      ],
+      intersection: '>=20.0.0',
+      conflicts: [],
+      latestRanges: [{ package: 'a', version: '3.0.0', range: '>=22' }],
+      latestIntersection: '>=22.0.0',
+      latestConflicts: [],
+      invalidRanges: [],
+      latestInvalidRanges: []
+    }
+    const lines = renderOutput(
+      [target],
+      [
+        { name: 'a', version: '1.0.0', unpublished: true },
+        { name: 'a', version: '2.0.0', latest: { version: '3.0.0' } }
+      ],
+      'yarn.lock',
+      'yarn',
+      false
+    ).split('\n')
+    assert.ok(lines.includes(row('a', '1.0.0', '—', '>=18')), lines.join('\n'))
+    assert.ok(lines.includes(row('a', '2.0.0', '3.0.0', '>=20')), lines.join('\n'))
   })
 
   /**

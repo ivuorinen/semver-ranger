@@ -103,6 +103,8 @@ describe('resolveLocal version matching', () => {
 })
 
 describe('resolveLocal aliases', () => {
+  // Regression: local resolution looked up the registry name instead of the
+  // installed alias, so node_modules/real was read for a package under nick.
   it('reads an aliased package from the directory it is installed under', () => {
     const dir = join(tmpBase, 'alias')
     mkdirSync(join(dir, 'node_modules', 'nick'), { recursive: true })
@@ -114,4 +116,22 @@ describe('resolveLocal aliases', () => {
     assert.deepStrictEqual(pkg.engines, { node: '>=20' })
     assert.strictEqual(pkg.hasMetadata, true)
   })
+})
+
+describe('resolveLocal manifest validation', () => {
+  // Regression: `[]` passed the version check and marked the package as having
+  // metadata, so offline its unknown constraints went unreported.
+  for (const [label, content] of [
+    ['an array', '[]'],
+    ['a string', '"1.0.0"'],
+    ['null', 'null']
+  ] as const) {
+    it(`ignores a manifest that is ${label}`, () => {
+      const dir = join(tmpBase, `not-object-${label.replace(/\W/gu, '')}`)
+      mkdirSync(join(dir, 'node_modules', 'odd'), { recursive: true })
+      writeFileSync(join(dir, 'node_modules', 'odd', 'package.json'), content)
+      const pkg = { name: 'odd', version: '1.0.0' }
+      assert.deepStrictEqual(resolveLocal([pkg], dir), [pkg])
+    })
+  }
 })

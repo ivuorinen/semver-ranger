@@ -2,7 +2,8 @@
 /**
  * PreToolUse hook (matcher: Bash|Edit|Write): asks before a runtime dependency
  * is added, by `npm install <pkg>` (or any of npm's aliases for it) without
- * `-D`/`--save-dev`, by `npm pkg set dependencies.<pkg>=...`, or by an edit to a
+ * `-D`/`--save-dev`, by `npm pkg set dependencies.<pkg>=...` (or `[<pkg>]`, or
+ * the whole `dependencies={...}`), or by an edit to a
  * package.json that adds a key under `dependencies` or `optionalDependencies`
  * (both install in production).
  *
@@ -35,7 +36,32 @@ const INSTALL = new Set([
 ])
 const PASS_FLAGS = new Set(['-D', '--save-dev', '-g', '--global', '--no-save'])
 const RUNTIME_BLOCKS = ['dependencies', 'optionalDependencies']
-const RUNTIME_KEY = /^(?:dependencies|optionalDependencies)\.([^=]+)/u
+// `dependencies.x=1`, `dependencies[x]=1`, or the whole block: `dependencies={...}`.
+// Only the dotted form was matched, so the other two added runtime dependencies unasked.
+const RUNTIME_KEY = /^(?:dependencies|optionalDependencies)(?:[.[]([^=\]]+)|=)/u
+
+/**
+ * Finds where npm's command word is, past the options npm reads before it.
+ *
+ * Only `words[1]` was checked, so `npm --prefix . install lodash` passed. An
+ * option without `=` takes the next word as its value unless that word is a
+ * command this guard checks: `--global install` is a flag and a command.
+ * ponytail: a boolean flag before another command swallows that command, which
+ * only matters for commands this guard does not check anyway.
+ * @param {string[]} words Words of one segment, starting with npm.
+ * @returns {number} The index of the command word, or words.length if none.
+ */
+function commandIndex(words) {
+  let index = 1
+  while (words[index]?.startsWith('-')) {
+    const option = words[index]
+    index += 1
+    const next = words[index]
+    const isCommand = INSTALL.has(next) || next === 'pkg'
+    if (!option.includes('=') && typeof next !== 'undefined' && !isCommand) index += 1
+  }
+  return index
+}
 
 /**
  * Returns the packages a Bash segment adds as runtime dependencies.
@@ -44,13 +70,19 @@ const RUNTIME_KEY = /^(?:dependencies|optionalDependencies)\.([^=]+)/u
  */
 function runtimeInstalls(words) {
   if (basename(words[0] ?? '') !== 'npm') return []
-  if (words[1] === 'pkg' && words[2] === 'set') {
-    return words.slice(3).flatMap(arg => RUNTIME_KEY.exec(arg)?.[1] ?? [])
+  const index = commandIndex(words)
+  const [command, ...rest] = words.slice(index)
+  if (command === 'pkg' && rest[0] === 'set') {
+    return rest.slice(1).flatMap(arg => {
+      const match = RUNTIME_KEY.exec(arg)
+      // A whole-block assignment names no single package, so the reason shows it all.
+      return match === null ? [] : [match[1] ?? arg]
+    })
   }
-  if (!INSTALL.has(words[1])) return []
-  const args = words.slice(2)
-  if (args.some(arg => PASS_FLAGS.has(arg))) return []
-  return args.filter(arg => !arg.startsWith('-'))
+  if (!INSTALL.has(command)) return []
+  // Options before the command count too: `npm -g install x` is a global install.
+  if ([...words.slice(1, index), ...rest].some(arg => PASS_FLAGS.has(arg))) return []
+  return rest.filter(arg => !arg.startsWith('-'))
 }
 
 /**

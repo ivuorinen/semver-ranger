@@ -1,5 +1,6 @@
 import { globSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import semver from 'semver'
 import type { Package, PackageDeps } from '../types.ts'
 import { readProjectManifest } from './detect.ts'
 import { reach, type InstallSets, type LockNode } from './reach.ts'
@@ -128,14 +129,31 @@ function classicNodes(content: string): Map<string, LockNode> {
 }
 
 /**
+ * Reads a manifest the filter cannot do without.
+ *
+ * A member's used to be skipped without a word: its production dependencies
+ * stopped being roots, so what only they need looked dev-only and `--no-dev`
+ * removed it. The root's read as `{}`: the CLI checks it before the registry
+ * pass, but this reads it again afterwards, and one removed in between made no
+ * package dev-only, passing the whole lockfile off as production.
+ * @param {string} dir Directory holding the package.json.
+ * @returns {PackageDeps} The parsed manifest.
+ * @throws {Error} If the package.json is missing, cannot be read or parsed, or is null.
+ */
+function requiredManifest(dir: string): PackageDeps {
+  const { deps, error } = readProjectManifest(dir)
+  if (deps === null) {
+    const reason = error === null ? '' : `: ${error}`
+    throw new Error(`--no-dev needs a readable package.json in ${dir}${reason}`)
+  }
+  return deps
+}
+
+/**
  * Reads the root manifest and those of its workspace members.
  *
  * yarn.lock does not record workspaces at all, so their dependencies can only be
  * found on disk.
- *
- * An unusable member manifest fails the run, as the root's does in the CLI. It
- * used to be skipped without a word: its production dependencies stopped being
- * roots, so what only they need looked dev-only and `--no-dev` removed it.
  *
  * The workspaces field is checked rather than trusted: package.json is cast to
  * its type unchecked, so `"workspaces": { "packages": "packages/*" }` reached
@@ -143,11 +161,11 @@ function classicNodes(content: string): Map<string, LockNode> {
  * `workspaces` was read as no workspaces at all.
  * @param {string} projectDir Directory holding the root package.json.
  * @returns {PackageDeps[]} The root manifest and every member's.
- * @throws {Error} If the workspaces field is not a list of patterns, or a member's
- * package.json cannot be read or parsed, or is null.
+ * @throws {Error} If the workspaces field is not a list of patterns, or the root's
+ * or a member's package.json is unusable (see requiredManifest).
  */
 function projectManifests(projectDir: string): PackageDeps[] {
-  const root = readProjectManifest(projectDir).deps ?? {}
+  const root = requiredManifest(projectDir)
   const workspaces: unknown = root.workspaces
   const inObject =
     typeof workspaces === 'object' && workspaces !== null && !Array.isArray(workspaces)
@@ -165,39 +183,81 @@ function projectManifests(projectDir: string): PackageDeps[] {
       exclude: name => name === 'node_modules'
     })
   )
-  const manifests = members.map(file => {
-    const memberDir = join(projectDir, dirname(file))
-    const { deps, error } = readProjectManifest(memberDir)
-    if (deps === null) {
-      const reason = error === null ? '' : `: ${error}`
-      throw new Error(`--no-dev needs a readable package.json in ${memberDir}${reason}`)
-    }
-    return deps
-  })
-  return [root, ...manifests]
+  return [root, ...members.map(file => requiredManifest(join(projectDir, dirname(file))))]
+}
+
+interface RootSpecifiers {
+  production: string[]
+  dev: string[]
 }
 
 /**
- * Lists a dependency block as lockfile specifiers.
- * @param {Record<string, string> | undefined} deps The dependency block.
- * @returns {string[]} One `name@range` per dependency.
+ * Lists a manifest's dependencies as the lockfile specifiers Yarn Classic asks for.
+ *
+ * Yarn keeps a name listed in several blocks only in the first of
+ * optionalDependencies, dependencies and devDependencies, under the first range
+ * that is not `''` or `*` (yarn 1.22.22 cleanDependencies). Spreading the blocks
+ * let `dependencies` win over the optional range yarn.lock records, and kept a
+ * `*` in `dependencies` that Yarn replaces with the dev range: either way the
+ * production root missed its lockfile entry and `--no-dev` dropped the package.
+ * @param {PackageDeps} manifest The manifest.
+ * @returns {RootSpecifiers} One `name@range` per dependency, by install kind.
  */
-function specifiers(deps: Record<string, string> | undefined): string[] {
-  return Object.entries(deps ?? {}).map(([name, range]) => `${name}@${range}`)
+function rootSpecifiers(manifest: PackageDeps): RootSpecifiers {
+  const blocks = [manifest.optionalDependencies, manifest.dependencies, manifest.devDependencies]
+  const ranges = blocks.flatMap(block => Object.entries(block ?? {}))
+  const chosen = new Map<string, string>()
+  for (const [name, range] of ranges) {
+    if (!chosen.has(name) && range !== '' && range !== '*') chosen.set(name, range)
+  }
+  const result: RootSpecifiers = { production: [], dev: [] }
+  const seen = new Set<string>()
+  blocks.forEach((block, index) => {
+    for (const [name, range] of Object.entries(block ?? {})) {
+      if (seen.has(name)) continue
+      seen.add(name)
+      result[index < 2 ? 'production' : 'dev'].push(`${name}@${chosen.get(name) ?? range}`)
+    }
+  })
+  return result
+}
+
+/**
+ * Tells whether Yarn Classic would link a locked package as a peer.
+ *
+ * Yarn adds the peer as a real dependency only when its version satisfies the
+ * peer range (yarn 1.22.22 package-linker `_satisfiesPeerDependency`). Matching
+ * the name alone promoted an incompatible dev copy, such as react 17 for a
+ * `^18` peer, into the production install set.
+ * ponytail: semver's includePrerelease stands in for yarn's satisfiesWithPrereleases,
+ * which also makes an explicit `<2.0.0` exclude 2.0.0 prereleases.
+ * @param {LockNode | undefined} node The locked entry a dev root resolves to.
+ * @param {unknown} range The declared peer range; manifests are not validated.
+ * @returns {boolean} True when the entry would be linked as the peer.
+ */
+function linksAsPeer(node: LockNode | undefined, range: unknown): boolean {
+  if (typeof node === 'undefined') return false
+  const version = node.id.slice(node.id.lastIndexOf('@') + 1)
+  return (
+    range === '*' ||
+    (typeof range === 'string' &&
+      semver.satisfies(version, range, { loose: true, includePrerelease: true }))
+  )
 }
 
 /**
  * Walks a Yarn Classic lockfile from the root and every workspace member, as
  * `yarn install --production` does.
  *
- * Yarn also installs a dev dependency that a production package names as a peer.
- * Peers are not in yarn.lock, so this sees only those of installed packages.
+ * Yarn also installs a dev dependency that a production package names as a peer,
+ * when its version satisfies the peer range. Peers are not in yarn.lock, so this
+ * sees only those of installed packages.
  * @param {string} content The raw string content of the yarn.lock file.
  * @param {string} projectDir Directory holding the root package.json.
  * @param {Package[]} packages Packages with whatever peers are known so far.
  * @returns {InstallSets} What production and dev installs bring in.
- * @throws {Error} If a workspace member's package.json is unusable; skipping it
- * would remove what only that member needs.
+ * @throws {Error} If the root's or a workspace member's package.json is unusable;
+ * skipping it would remove what only that manifest needs, or nothing at all.
  */
 export function yarnClassicInstallSets(
   content: string,
@@ -205,16 +265,18 @@ export function yarnClassicInstallSets(
   packages: Package[]
 ): InstallSets {
   const nodes = classicNodes(content)
-  const manifests = projectManifests(projectDir)
-  const productionRoots = manifests.flatMap(manifest =>
-    specifiers({ ...manifest.optionalDependencies, ...manifest.dependencies })
-  )
-  const devRoots = manifests.flatMap(manifest => specifiers(manifest.devDependencies))
+  const roots = projectManifests(projectDir).map(rootSpecifiers)
+  const productionRoots = roots.flatMap(({ production }) => production)
+  const devRoots = roots.flatMap(({ dev }) => dev)
 
   const peers = new Map(packages.map(pkg => [`${pkg.name}@${pkg.version}`, pkg.peerDependencies]))
   for (const node of nodes.values()) {
-    for (const peer of Object.keys(peers.get(node.id) ?? {})) {
-      node.deps.push(...devRoots.filter(root => root.startsWith(`${peer}@`)))
+    for (const [peer, range] of Object.entries(peers.get(node.id) ?? {})) {
+      node.deps.push(
+        ...devRoots.filter(
+          root => root.startsWith(`${peer}@`) && linksAsPeer(nodes.get(root), range)
+        )
+      )
     }
   }
 

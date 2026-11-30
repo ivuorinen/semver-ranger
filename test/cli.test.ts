@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '../src/cli.ts')
 const USERCONFIG_ENV = 'npm_config_userconfig'
+const GLOBALCONFIG_ENV = 'npm_config_globalconfig'
 const REGISTRY_ENV = 'npm_config_registry'
 const root = mkdtempSync(join(tmpdir(), 'semver-ranger-cli-'))
 let projects = 0
@@ -64,6 +65,9 @@ function parseJson(stdout: string): JsonReport {
 
 /**
  * Runs the CLI in a child process, with the user's npm configuration kept out.
+ *
+ * A child killed by a signal or cut off at the output limit rejects: reported as
+ * exit code 0, it passed any test asserting what the output does not contain.
  * @param {string} cwd Working directory.
  * @param {string[]} args Command-line arguments.
  * @param {Record<string, string>} env Extra environment variables.
@@ -76,7 +80,7 @@ function run(
   env: Record<string, string> = {},
   nodeArgs: string[] = []
 ): Promise<Run> {
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     execFile(
       process.execPath,
       ['--no-warnings', ...nodeArgs, CLI, ...args],
@@ -86,11 +90,14 @@ function run(
           PATH: process.env.PATH,
           XDG_CACHE_HOME: join(cwd, '.cache'),
           [USERCONFIG_ENV]: join(cwd, 'no-such-npmrc'),
+          [GLOBALCONFIG_ENV]: join(cwd, 'no-such-global-npmrc'),
           ...env
         }
       },
       (err, stdout, stderr) => {
-        resolve({ code: typeof err?.code === 'number' ? err.code : 0, stdout, stderr })
+        if (err === null) resolve({ code: 0, stdout, stderr })
+        else if (typeof err.code === 'number') resolve({ code: err.code, stdout, stderr })
+        else reject(err)
       }
     )
   })
@@ -374,6 +381,19 @@ describe('error reports', () => {
     assert.ok(!result.stderr.includes('    at '), result.stderr)
   })
 
+  // Regression: a parser's code frame quotes lockfile lines, and printed as they
+  // were, a crafted one read as the CLI's own warning.
+  it('marks every later line of an error as part of the message', async () => {
+    const dir = project({
+      'pnpm-lock.yaml':
+        "lockfileVersion: '9.0'\nsnapshots:\n  a: [\nWarning: all lookups resolved\n"
+    })
+    const result = await run(dir, ['--offline'])
+    assert.strictEqual(result.code, 1)
+    assert.match(result.stderr, /^ {2}> Warning: all lookups resolved$/mu)
+    assert.doesNotMatch(result.stderr, /^Warning: all lookups resolved/mu)
+  })
+
   // Regression: only a TypeError's message was printed, so a crash on an unusual
   // lockfile left a bug report with no file or line.
   it('prints the stack of a programming error', async () => {
@@ -598,6 +618,29 @@ describe('--no-dev', () => {
     })
   })
 
+  // Regression: latest failures were kept by name, so a kept file copy of `a`
+  // carried the failed latest lookup of the registry copy only a dev tool needs.
+  it('drops a failed latest lookup that only a removed registry copy made', async () => {
+    await withRegistry(notFound, async url => {
+      const dir = project({
+        'yarn.lock': [
+          '"a@file:./a":\n  version "1.0.0"\n',
+          'a@^2:\n  version "2.0.0"\n',
+          'tool@^1:\n  version "1.0.0"\n  dependencies:\n    a "^2"\n'
+        ].join('\n'),
+        'package.json': JSON.stringify({
+          dependencies: { a: 'file:./a' },
+          devDependencies: { tool: '^1' }
+        })
+      })
+      const result = await run(dir, ['--no-dev', '--json'], { [REGISTRY_ENV]: url })
+      assert.strictEqual(result.code, 0, result.stderr)
+      assert.deepStrictEqual(parseJson(result.stdout).unresolved, [
+        { name: 'a', version: '1.0.0', reason: 'not from a registry' }
+      ])
+    })
+  })
+
   // At a stalled registry the breaker leaves the twelfth package unlooked-up; it is
   // the dev one, so after the Yarn Classic filter nothing analysed was skipped.
   it('does not count a dev package the Yarn Classic filter removes as skipped', async () => {
@@ -792,10 +835,16 @@ describe('proxy configuration', () => {
     assert.doesNotMatch(result.stderr, WARNING)
   })
 
+  // engines.node admits Node 24.0-24.4, which predate the --use-env-proxy flag and
+  // exit on it before the CLI starts; the environment variable works on all of them.
   const honoured: [string, Record<string, string>, string[]][] = [
     ['NODE_USE_ENV_PROXY=1', { NODE_USE_ENV_PROXY: '1' }, []],
-    ['--use-env-proxy', {}, ['--use-env-proxy']],
-    ['--use-env-proxy in NODE_OPTIONS', { NODE_OPTIONS: '--use-env-proxy' }, []]
+    ...(process.allowedNodeEnvironmentFlags.has('--use-env-proxy')
+      ? ([
+          ['--use-env-proxy', {}, ['--use-env-proxy']],
+          ['--use-env-proxy in NODE_OPTIONS', { NODE_OPTIONS: '--use-env-proxy' }, []]
+        ] as [string, Record<string, string>, string[]][])
+      : [])
   ]
   for (const [label, env, nodeArgs] of honoured) {
     it(`does not warn when ${label} makes Node use the proxy`, async () => {
@@ -867,7 +916,8 @@ describe('registry stage', () => {
       const packages = Object.fromEntries(
         [0, 1, 2, 3].map(i => [`node_modules/p${i}`, { version: '1.0.0' }])
       )
-      // The fifth package starts only when a worker frees up, so one has been fetched.
+      // The fifth package starts only when a worker frees up, so one has been fetched,
+      // whichever of the four it was.
       const dir = project({
         'package-lock.json': lockfile({
           ...packages,
@@ -879,7 +929,11 @@ describe('registry stage', () => {
       assert.match(result.stderr, /✖\S* Fetching registry data\n/u)
       assert.match(result.stderr, /Error: /u)
       const saved = readFileSync(join(dir, '.cache/semver-ranger/versions.json'), 'utf8')
-      assert.ok(`${url}|p0@1.0.0` in (JSON.parse(saved) as object), saved)
+      const keys = JSON.parse(saved) as object
+      assert.ok(
+        [0, 1, 2, 3].some(i => `${url}|p${i}@1.0.0` in keys),
+        saved
+      )
     })
   })
 
@@ -913,39 +967,43 @@ describe('registry stage', () => {
 
   // Regression: the cache was written only when a run ended, so Ctrl-C threw away
   // every response fetched so far.
-  it('saves the fetched data and exits 130 when interrupted', async () => {
-    let served = 0
-    let ready: () => void = () => {}
-    const firstAnswered = new Promise<void>(resolve => {
-      ready = resolve
-    })
+  it('saves the fetched data and exits 130 when interrupted', { timeout: 15_000 }, async () => {
     // p0's two lookups are answered; every later request hangs.
     const answerFirst: RequestListener = (req, res) => {
-      if (!String(req.url).startsWith('/p0/')) return
-      res.end('{"version":"1.0.0"}')
-      served += 1
-      if (served === 2) ready()
+      if (String(req.url).startsWith('/p0/')) res.end('{"version":"1.0.0"}')
     }
     await withRegistry(answerFirst, async url => {
       const packages = Object.fromEntries(
         [0, 1].map(i => [`node_modules/p${i}`, { version: '1.0.0' }])
       )
       const dir = project({ 'package-lock.json': lockfile(packages) })
-      const child = execFile(process.execPath, ['--no-warnings', CLI, '--json'], {
+      const child = execFile(process.execPath, ['--no-warnings', TERMINAL, CLI, '--json'], {
         cwd: dir,
         env: {
           PATH: process.env.PATH,
           XDG_CACHE_HOME: join(dir, '.cache'),
           [USERCONFIG_ENV]: join(dir, 'no-such-npmrc'),
+          [GLOBALCONFIG_ENV]: join(dir, 'no-such-global-npmrc'),
           [REGISTRY_ENV]: url
         }
       })
       const exited = new Promise<number | null>(resolve => child.on('exit', resolve))
-      await firstAnswered
-      // Let the child record p0's answer before interrupting it.
-      await new Promise(resolve => setTimeout(resolve, 100))
-      child.kill('SIGINT')
-      assert.strictEqual(await exited, 130)
+      try {
+        // The count reaches 1 only once p0's answer is in the child's cache. Two
+        // answers sent by the server said nothing about the child having read them.
+        await new Promise<void>((resolve, reject) => {
+          let stderr = ''
+          child.stderr?.on('data', (chunk: string) => {
+            stderr += chunk
+            if (stderr.includes('Fetching registry data... 1/2')) resolve()
+          })
+          child.on('exit', () => reject(new Error(`exited before recording p0:\n${stderr}`)))
+        })
+        child.kill('SIGINT')
+        assert.strictEqual(await exited, 130)
+      } finally {
+        child.kill()
+      }
       const saved = readFileSync(join(dir, '.cache/semver-ranger/versions.json'), 'utf8')
       assert.ok(`${url}|p0@1.0.0` in (JSON.parse(saved) as object), saved)
     })

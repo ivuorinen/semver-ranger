@@ -14,7 +14,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { basename, isAbsolute, relative, resolve } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { decide, segments } from './hook-io.mjs'
 
 const EXCLUDED = [':!package-lock.json', ':!docs/audit/findings/**']
@@ -26,14 +26,40 @@ const DELETERS = new Set(['rm', 'unlink'])
 const UNRESOLVED = Symbol('unresolved')
 
 /**
+ * Lists the operands an `rm` or `mv` removes from their current path.
+ *
+ * For `mv` the last operand is the destination, which is not removed, unless
+ * `-t`/`--target-directory` names it: then every operand is a source. Dropping
+ * the last one there skipped the real source of `mv -t /tmp file` and checked
+ * only `/tmp`.
+ * @param {'rm' | 'mv'} tool The command.
+ * @param {string[]} options Its words after the command name.
+ * @returns {string[]} The removed operands.
+ */
+function sourceOperands(tool, options) {
+  if (tool === 'mv') {
+    const target = options.findIndex(arg => arg === '-t' || arg === '--target-directory')
+    if (target !== -1) {
+      return options.filter((arg, index) => index !== target + 1 && !arg.startsWith('-'))
+    }
+    if (options.some(arg => /^(?:-t.|--target-directory=)/u.test(arg))) {
+      return options.filter(arg => !arg.startsWith('-'))
+    }
+  }
+  const operands = options.filter(arg => !arg.startsWith('-'))
+  return tool === 'mv' ? operands.slice(0, -1) : operands
+}
+
+/**
  * Returns the operands a segment removes from their current path, null when the
  * segment deletes or moves nothing, or UNRESOLVED when it deletes paths that
- * cannot be known before it runs. For `mv` the last operand is the destination,
- * which is not removed.
+ * cannot be known before it runs.
  *
  * Commands are matched by basename and after git's global options: matching
  * only a literal `rm`/`mv` first word let `/bin/rm`, `git -C . rm`, `unlink`,
- * `xargs rm` and `find -delete` remove referenced files without a prompt.
+ * `xargs rm` and `find -delete` remove referenced files without a prompt. Each
+ * `git -C` directory is kept and applied to that command's operands: dropped,
+ * `git -C .claude/hooks rm hook-io.mjs` was checked as a root-level file.
  * @param {string[]} words Words of one segment.
  * @returns {string[] | null | typeof UNRESOLVED} Removed operands.
  */
@@ -51,15 +77,24 @@ function removedOperands(words) {
       : null
   }
   let args = words
+  // Where git runs: each -C applies relative to the one before it.
+  let dir = ''
   if (command === 'git') {
     args = rest
-    while (args[0]?.startsWith('-')) args = args.slice(GIT_VALUE_OPTIONS.has(args[0]) ? 2 : 1)
+    while (args[0]?.startsWith('-')) {
+      const value = args[1]
+      if (args[0] === '-C' && typeof value === 'string') {
+        dir = isAbsolute(value) ? value : join(dir, value)
+      }
+      args = args.slice(GIT_VALUE_OPTIONS.has(args[0]) ? 2 : 1)
+    }
   }
   const tool = basename(args[0] ?? '')
-  if (tool === 'unlink') return args.slice(1)
-  if (!['rm', 'mv'].includes(tool)) return null
-  const operands = args.slice(1).filter(arg => !arg.startsWith('-'))
-  return tool === 'mv' ? operands.slice(0, -1) : operands
+  let removed
+  if (tool === 'unlink') removed = args.slice(1)
+  else if (tool === 'rm' || tool === 'mv') removed = sourceOperands(tool, args.slice(1))
+  else return null
+  return removed.map(operand => (dir === '' || isAbsolute(operand) ? operand : join(dir, operand)))
 }
 
 /**

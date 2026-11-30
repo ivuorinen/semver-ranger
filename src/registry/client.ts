@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Package } from '../types.ts'
 import {
   getVersionData,
@@ -105,22 +105,66 @@ function npmConfigEnv(key: string): string | undefined {
   )?.[1]
 }
 
+// npm's own pattern (@npmcli/config env-replace): `${NAME}`, or `${NAME?}` for an
+// empty string when unset; an odd run of backslashes before the `$` escapes it.
+const ENV_REFERENCE = /(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/gu
+
 /**
- * Reads registry settings from the user's and the project's .npmrc.
+ * Expands the environment references in an .npmrc setting as npm 11 does: an
+ * unset `${NAME}` stays as written.
+ *
+ * A setting such as `@corp:registry=${CORP_REGISTRY}` was used as written, so
+ * every lookup for the scope failed though the variable held a valid URL.
+ * @param {string} text The key or value as written.
+ * @returns {string} The text with its references replaced.
+ */
+function expandEnv(text: string): string {
+  return text.replace(
+    ENV_REFERENCE,
+    (whole, escapes: string, name: string, optional: string | undefined) => {
+      if (escapes.length % 2 === 1) return whole.slice((escapes.length + 1) / 2)
+      const fallback = optional === '?' ? '' : `\${${name}}`
+      return escapes.slice(escapes.length / 2) + (process.env[name] ?? fallback)
+    }
+  )
+}
+
+/**
+ * Locates npm's global npmrc as npm does: `globalconfig`, else `etc/npmrc` under
+ * the prefix, which defaults to the directory above the Node binary's (the
+ * binary's own on Windows).
+ *
+ * A scope configured only there, as `npm config set --global` writes it, was
+ * looked up on the default registry, which disclosed its package names.
+ * ponytail: no DESTDIR and no `prefix=` read from a user or project .npmrc.
+ * @returns {string} The global npmrc path.
+ */
+function globalConfigPath(): string {
+  const configured = npmConfigEnv('globalconfig')
+  if (typeof configured !== 'undefined') return configured
+  const binDir = dirname(process.execPath)
+  const prefix =
+    npmConfigEnv('prefix') ??
+    process.env.PREFIX ??
+    (process.platform === 'win32' ? binDir : dirname(binDir))
+  return join(prefix, 'etc', 'npmrc')
+}
+
+/**
+ * Reads registry settings from the global, the user's and the project's .npmrc.
  *
  * Without this, private scopes were looked up on the default registry, which
  * disclosed internal package names to it.
  * @param {string} projectDir Directory holding the project's .npmrc.
- * @returns {Registries} Settings by key; a project file overrides the user's.
+ * @returns {Registries} Settings by key; the project's file overrides the user's,
+ * which overrides the global one.
  * @throws {Error} When a .npmrc exists but cannot be read. Skipping it, as for a
  * missing file, sent private scoped names to the default registry unannounced.
  */
 export function readRegistries(projectDir: string): Registries {
   const found = new Map<string, string>()
   const userConfig = npmConfigEnv('userconfig') ?? join(homedir(), '.npmrc')
-  // ponytail: user and project .npmrc only, no global npmrc and no ${VAR}
-  // expansion. Add them if a real configuration needs them.
-  for (const file of [userConfig, join(projectDir, '.npmrc')]) {
+  for (const file of [globalConfigPath(), userConfig, join(projectDir, '.npmrc')]) {
     let text: string
     try {
       text = readFileSync(file, 'utf8')
@@ -130,7 +174,9 @@ export function readRegistries(projectDir: string): Registries {
     }
     for (const line of text.split('\n')) {
       const [, key, url] = NPMRC_REGISTRY.exec(line) ?? []
-      if (typeof key !== 'undefined' && typeof url !== 'undefined') found.set(key, url)
+      if (typeof key !== 'undefined' && typeof url !== 'undefined') {
+        found.set(expandEnv(key), expandEnv(url))
+      }
     }
   }
   return found
@@ -415,10 +461,13 @@ function resolveOffline(packages: Package[], registries: Registries): ResolveRes
  * ponytail: a worker holds both of a package's lookups, so one slow /latest
  * still idles that worker; a pool of individual requests would reach about 5 s.
  *
- * Stops handing out packages after MAX_STALLED_PACKAGES in a row whose every
- * request timed out: a filtered network otherwise costs 10 s per round, over an
- * hour for a large lockfile. A package that sends nothing, cached or
- * unpublished, neither counts nor resets.
+ * Stops handing out a registry's packages after MAX_STALLED_PACKAGES of them in a
+ * row whose every request timed out: a filtered network otherwise costs 10 s per
+ * round, over an hour for a large lockfile. A package that sends nothing, cached
+ * or unpublished, neither counts nor resets. The count is kept per registry: one
+ * count for the run let a dead scoped registry stop lookups at every other one,
+ * so dev packages listed first could cost a `--no-dev` run the production
+ * packages a responsive registry would have answered for.
  * ponytail: packages already started when the breaker trips still run to their
  * timeout, up to CONCURRENCY - 1 of them: one extra 10 s round on a dead
  * registry. Cancel their requests with a shared AbortController if that matters.
@@ -438,21 +487,27 @@ export async function resolveRegistry(
   const queue = packages.entries()
   const lookedUp = new Set<number>()
   let completed = 0
-  let stalled = 0
-  let stop = false
+  const stalled = new Map<string, number>()
+  const stopped = new Set<string>()
+  let failed = false
 
   const worker = async (): Promise<void> => {
     for (const [index, pkg] of queue) {
-      if (stop) return
-      lookedUp.add(index)
+      if (failed) return
       try {
+        const registry = registryFor(pkg.name, registries)
+        if (stopped.has(registry)) continue
+        lookedUp.add(index)
         const { resolved, tally } = await processPackage(pkg, context)
         result[index] = resolved
-        if (tally.sent > 0) stalled = tally.timedOut === tally.sent ? stalled + 1 : 0
-        if (stalled >= MAX_STALLED_PACKAGES) stop = true
+        if (tally.sent > 0) {
+          const count = tally.timedOut === tally.sent ? (stalled.get(registry) ?? 0) + 1 : 0
+          stalled.set(registry, count)
+          if (count >= MAX_STALLED_PACKAGES) stopped.add(registry)
+        }
       } catch (err: unknown) {
         // A bug in one lookup must not leave the other workers fetching.
-        stop = true
+        failed = true
         throw err
       }
       completed++

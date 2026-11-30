@@ -9,6 +9,7 @@ interface Spinner {
 const FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 const FRAME_MS = 80
 const CLEAR_LINE = '\r\u001B[K'
+const DEFAULT_COLUMNS = 80
 
 const noop = (): void => {}
 
@@ -31,8 +32,12 @@ function startSpinner(initialText: string, succeedText: string, failText: string
   const draw = (): void => {
     const symbol = styleText('cyan', FRAMES.charAt(frame % FRAMES.length), { stream })
     frame += 1
-    // Clipped to one row: CLEAR_LINE cannot erase a line that has wrapped.
-    stream.write(`${CLEAR_LINE}${symbol} ${text.slice(0, stream.columns - 2)}`)
+    // Clipped to one row: CLEAR_LINE cannot erase a line that has wrapped. A
+    // terminal reporting no size has 0 columns, and slice(0, -2) kept the line
+    // nearly whole; 80 stands in for it, and a narrower bound than the prefix
+    // leaves no text rather than counting back from the end.
+    const width = (stream.columns || DEFAULT_COLUMNS) - 2
+    stream.write(`${CLEAR_LINE}${symbol} ${text.slice(0, Math.max(0, width))}`)
   }
   const timer = setInterval(draw, FRAME_MS)
   timer.unref()

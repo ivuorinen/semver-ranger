@@ -89,9 +89,12 @@ and the production dependencies of every workspace. npm and pnpm lockfiles
 record which packages are dev-only, so they need nothing else. Yarn lockfiles do
 not: with either Yarn version, the project's `package.json` and every workspace
 member's must parse, or the run exits with code `1`. Yarn Classic also installs
-a dev dependency that a production package names as a peer. `yarn.lock` records
-no peers, so they come from `node_modules`, the registry or the cache; only an
-`--offline` run with none of these misses such a package.
+a dev dependency that a production package names as a peer, when the dev
+dependency's version satisfies the peer range. `yarn.lock` records no peers, so
+they come from `node_modules`, the registry or the cache. When none of these has
+a production package's metadata, offline or after its registry lookup failed,
+its peers are unknown and a dev dependency it peers on is removed; that package
+is then listed among the unresolved lookups.
 
 ## Example output
 
@@ -150,9 +153,10 @@ and latest versions. `unresolved` lists lookups whose constraints are unknown,
 each as `{ "name", "version", "reason" }`, where `version` is `latest` for the
 latest-release lookup. `skipped` counts packages not looked up because the
 registry stopped responding. `latestUncached` counts packages with no cached
-latest data in an `--offline` run. A non-empty `unresolved` or a non-zero
-`skipped` means the installed ranges may be too permissive; a non-zero
-`latestUncached` means the latest ranges leave packages out. Through 5.x,
+latest data in an `--offline` run. An `unresolved` entry for an installed
+version means the installed ranges may be too permissive; one whose `version` is
+`latest` means the latest ranges leave that package out, as does every package
+`latestUncached` counts. A non-zero `skipped` affects both. Through 5.x,
 `--json` printed the bare `targets` array.
 
 A target has a conflict when its `conflicts` (installed) or `latestConflicts`
@@ -170,21 +174,23 @@ process.exit(conflict || a.unresolved.length > 0 ? 1 : 0)'
 ### Private registries and proxies
 
 Registry lookups read `registry=` and per-scope `@acme:registry=` settings from
-the project's `.npmrc` and your user `.npmrc`. `npm_config_registry` overrides
-the default registry, and `npm_config_userconfig` moves the user `.npmrc`, in
-any letter case, as for npm. Global `npmrc` files and `${VAR}` placeholders are
-not read. Requests carry no credentials, so a registry that requires them
-reports the lookup as failed. Each failed lookup is named with its reason:
-`HTTP <status>`, `timeout`, `malformed response` (the registry answered with
-something other than a JSON object, such as a proxy's login page), or
-`network error: <code>`, for example `ECONNREFUSED` or `ENOTFOUND`. Lookups that
-never reach the network report `not from a registry` (a git, tarball, path or
-workspace package with no lockfile or `node_modules` data) or `no metadata`
-(`--offline`, with nothing cached and no constraints in the lockfile), and a
-latest-release answer without a version reports `no version in response`. A
-`.npmrc` that exists but cannot be read stops the run with exit code `1` before
-any request is sent: skipping it would send private scoped package names to the
-default registry.
+the project's `.npmrc`, your user `.npmrc` and npm's global `npmrc`, each
+overriding the next. `npm_config_registry` overrides the default registry,
+`npm_config_userconfig` moves the user `.npmrc`, and `npm_config_globalconfig`
+or `npm_config_prefix` moves the global one, in any letter case, as for npm.
+`${VAR}` and `${VAR?}` placeholders are expanded from the environment, as npm
+does; an unset `${VAR}` is used as written, which fails that scope's lookups.
+Requests carry no credentials, so a registry that requires them reports the
+lookup as failed. Each failed lookup is named with its reason: `HTTP <status>`,
+`timeout`, `malformed response` (the registry answered with something other than
+a JSON object, such as a proxy's login page), or `network error: <code>`, for
+example `ECONNREFUSED` or `ENOTFOUND`. Lookups that never reach the network
+report `not from a registry` (a git, tarball, path or workspace package with no
+lockfile or `node_modules` data) or `no metadata` (`--offline`, with nothing
+cached and no constraints in the lockfile), and a latest-release answer without
+a version reports `no version in response`. A `.npmrc` that exists but cannot be
+read stops the run with exit code `1` before any request is sent: skipping it
+would send private scoped package names to the default registry.
 
 Packages installed from git, a tarball URL or a local path, and workspace
 members, are never looked up: the registry could only fail, or answer for an

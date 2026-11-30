@@ -124,9 +124,23 @@ snapshots:
     assert.deepStrictEqual(ids(content), ['a@1.0.0'])
   })
 
-  it('marks its packages as carrying lockfile metadata', () => {
+  it('marks a package with a packages entry as carrying lockfile metadata', () => {
+    const [pkg] = parsePnpmLockfile(
+      "lockfileVersion: '9.0'\npackages:\n  a@1.0.0: {}\nsnapshots:\n  a@1.0.0: {}\n"
+    )
+    assert.strictEqual(pkg?.hasMetadata, true)
+  })
+
+  // Regression: a snapshot with no packages entry claimed metadata it does not have,
+  // so offline its unknown constraints went unreported.
+  it('does not mark a snapshot without a packages entry as carrying metadata', () => {
     const [pkg] = parsePnpmLockfile("lockfileVersion: '9.0'\nsnapshots:\n  a@1.0.0: {}\n")
-    assert.strictEqual(pkg.hasMetadata, true)
+    assert.strictEqual(pkg?.hasMetadata, false)
+  })
+
+  it('marks a v6 package as carrying metadata even when its entry is empty', () => {
+    const [pkg] = parsePnpmLockfile("lockfileVersion: '6.0'\npackages:\n  /a@1.0.0:\n")
+    assert.strictEqual(pkg?.hasMetadata, true)
   })
 })
 

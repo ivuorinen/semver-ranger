@@ -343,7 +343,11 @@ async function main(): Promise<void> {
     // lookups said the ranges might be too permissive because of packages the
     // analysis no longer includes.
     const kept = new Set(packages.map(idOf))
-    const names = new Set(packages.map(({ name }) => name))
+    // A latest lookup is shared by a name's registry versions only: a kept git or
+    // file copy never asks for it, so it kept a removed dev copy's failure alive.
+    const names = new Set(
+      packages.filter(({ unpublished }) => unpublished !== true).map(({ name }) => name)
+    )
     failures = failures.filter(failure =>
       failure.version === 'latest' ? names.has(failure.name) : kept.has(idOf(failure))
     )
@@ -407,7 +411,10 @@ main().catch((err: unknown) => {
   // Report the original failure first: a cache write problem must never
   // replace the error the user actually needs to see.
   const error = err as Error
-  report(isBug(error) ? inspect(error) : `Error: ${error.message}`)
+  // A message's later lines quote the lockfile, as a YAML error's code frame does,
+  // so unmarked they let a crafted line pass for one of the CLI's own warnings.
+  const message = error.message.replaceAll('\n', '\n  > ')
+  report(isBug(error) ? inspect(error) : `Error: ${message}`)
   // Keep whatever was fetched before the failure.
   warnOnFlushFailure(flushCache())
   process.exit(1)

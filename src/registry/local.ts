@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { isRecord } from '../cache/index.ts'
 import type { Package } from '../types.ts'
 
 interface PackageManifest {
@@ -10,15 +11,19 @@ interface PackageManifest {
 
 /**
  * Reads a package manifest from the local node_modules directory.
+ *
+ * Only a JSON object counts: `[]` or `"x"` passed the version check, so the
+ * package was marked as having metadata and offline left it out of the
+ * failures although nothing had established its constraints.
  * @param {string} name The package's installed name.
  * @param {string} projectDir The root project directory.
- * @returns {PackageManifest | null} The manifest or null if not found.
+ * @returns {PackageManifest | null} The manifest, or null if missing or not an object.
  */
 function readLocalManifest(name: string, projectDir: string): PackageManifest | null {
   try {
     const pkgPath = join(projectDir, 'node_modules', name, 'package.json')
-    const content = readFileSync(pkgPath, 'utf8')
-    return JSON.parse(content) as PackageManifest
+    const parsed: unknown = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    return isRecord(parsed) ? (parsed as PackageManifest) : null
   } catch {
     return null
   }

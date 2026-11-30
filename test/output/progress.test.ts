@@ -98,6 +98,22 @@ describe('spinner on a terminal', () => {
     spinner.succeed()
   })
 
+  // Regression: a terminal reporting 0 columns made the bound -2, which kept all
+  // but two characters and let the line wrap.
+  it('clips to 80 columns when the terminal reports no width', () => {
+    process.stderr.columns = 0
+    const spinner = createPhaseSpinner('x'.repeat(100))
+    assert.ok(writes.at(-1)?.endsWith(` ${'x'.repeat(78)}`))
+    spinner.succeed()
+  })
+
+  it('draws no text on a terminal narrower than the spinner', () => {
+    process.stderr.columns = 1
+    const spinner = createPhaseSpinner('text')
+    assert.ok(writes.at(-1)?.endsWith(' '))
+    spinner.succeed()
+  })
+
   it('stays silent on a dumb terminal', () => {
     process.env.TERM = 'dumb'
     createPhaseSpinner('hidden').succeed()

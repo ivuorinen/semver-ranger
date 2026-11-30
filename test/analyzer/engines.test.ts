@@ -108,6 +108,19 @@ describe('analyzeEngines input handling', () => {
     )
   })
 
+  // Regression: String() threw on parsed JSON with no callable toString, so one
+  // malformed manifest aborted the whole analysis, --json included.
+  it('reports an object range as JSON without calling its own conversions', () => {
+    const packages = [
+      { name: 'a', version: '1.0.0', engines: { node: JSON.parse('{"toString":null}') } },
+      { name: 'b', version: '1.0.0', engines: { node: null } }
+    ] as unknown as Package[]
+    assert.deepStrictEqual(
+      analyzeNode(packages).invalidRanges.map(entry => entry.range),
+      ['not a string: {"toString":null}', 'not a string: null']
+    )
+  })
+
   it('collects latest data once per package name', () => {
     const latest = { version: '3.0.0', engines: { node: '<10' } }
     const target = analyzeNode([

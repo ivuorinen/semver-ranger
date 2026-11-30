@@ -156,13 +156,22 @@ function nodeKey({ name, range }: Descriptor): string {
  * in the `::locator=` of the workspace declaring it. Each miss cut that package
  * and everything under it out of the production install. The fallback can add a
  * dev-only copy of the same name, which only narrows the reported range.
+ *
+ * A `workspace:` reference never falls back: it names a member, which has no
+ * node, and whose dependencies are roots already. Falling back pulled a
+ * registry package of the member's name, there for a dev dependency, into the
+ * production install.
  * @param {ReadonlyMap<string, LockNode>} nodes Every node, by key.
  * @returns {(dep: Dependency) => string[]} Keys of the nodes a dependency reaches.
  */
 function resolver(nodes: ReadonlyMap<string, LockNode>): (dep: Dependency) => string[] {
   // A key is `name@range`, and only a scoped name holds an `@`, as its first character.
   const byName = Map.groupBy(nodes.keys(), key => key.slice(0, key.indexOf('@', 1)))
-  return ({ name, key }) => (nodes.has(key) ? [key] : (byName.get(name) ?? []))
+  return ({ name, key }) => {
+    if (nodes.has(key)) return [key]
+    if (key.slice(name.length + 1).startsWith(WORKSPACE_PROTOCOL)) return []
+    return byName.get(name) ?? []
+  }
 }
 
 /**

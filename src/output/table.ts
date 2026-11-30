@@ -210,8 +210,11 @@ function renderTarget(target: AnalysisTarget, allPackages: Package[], showAll: b
     const latestByPkg = new Map(target.latestRanges.map(r => [r.package, r]))
     const byId = new Map(allPackages.map(p => [`${p.name}@${p.version}`, p]))
     for (const entry of target.ranges) {
+      // The row's own package first: by name, a git or file copy showed the
+      // latest release of a registry package that merely shares its name.
       const own = byId.get(`${entry.package}@${entry.version}`)
-      const latest = latestByPkg.get(entry.package)?.version ?? own?.latest?.version
+      const latest =
+        typeof own === 'undefined' ? latestByPkg.get(entry.package)?.version : own.latest?.version
       renderPackageRow(ui, entry, latest ?? '—')
     }
   }

@@ -32,6 +32,12 @@ interface LockPackage extends NameVersion {
   meta: PnpmPackageEntry
   /** Installed from a git, tarball or directory source rather than a registry */
   unpublished: boolean
+  /**
+   * The `packages` block has an entry for it. A v9 snapshot without one has no
+   * recorded engines or peers, which hasMetadata must not vouch for: offline,
+   * that left the package out of the failures with its constraints unknown.
+   */
+  described: boolean
 }
 
 interface PnpmLock extends PnpmDependencyBlocks {
@@ -126,14 +132,16 @@ function stripPeerSuffix(key: string): string {
 function readPackage(key: string, metaBlock: PnpmLock['packages'] = {}): LockPackage | null {
   const stripped = stripPeerSuffix(key)
   const meta = metaBlock[stripped] ?? metaBlock[key] ?? {}
+  const described = Object.hasOwn(metaBlock, stripped) || Object.hasOwn(metaBlock, key)
   if (typeof meta.name === 'string') {
-    return { name: meta.name, version: meta.version ?? stripped, meta, unpublished: true }
+    const version = meta.version ?? stripped
+    return { name: meta.name, version, meta, unpublished: true, described }
   }
   const match = V6_KEY.exec(stripped) ?? V9_KEY.exec(stripped)
   if (match === null) return null
   const [, name = '', keyVersion = ''] = match
   const version = meta.version ?? keyVersion
-  return { name, version, meta, unpublished: !REGISTRY_VERSION.test(keyVersion) }
+  return { name, version, meta, unpublished: !REGISTRY_VERSION.test(keyVersion), described }
 }
 
 /**
@@ -152,7 +160,7 @@ export function parsePnpmLockfile(content: string): Package[] {
   for (const key of Object.keys(versionBlock)) {
     const parsed = readPackage(key, lock.packages)
     if (parsed === null) continue
-    const { name, version, meta, unpublished } = parsed
+    const { name, version, meta, unpublished, described } = parsed
 
     const dedupKey = `${name}@${version}`
     if (seen.has(dedupKey)) continue
@@ -163,7 +171,7 @@ export function parsePnpmLockfile(content: string): Package[] {
       version,
       engines: meta.engines,
       peerDependencies: meta.peerDependencies,
-      hasMetadata: true,
+      hasMetadata: described,
       ...(unpublished && { unpublished: true })
     })
   }
@@ -177,13 +185,18 @@ export function parsePnpmLockfile(content: string): Package[] {
  * A reference is usually the rest of a key (`dep: 1.0.0`), with a leading `/` in
  * v6, and for an alias it is the whole key (`nick: real@1.0.0`). Looking the
  * candidates up avoids parsing a reference that may be a URL holding its own `@`.
+ *
+ * A non-string reference is written as JSON, which matches no key: converting
+ * it with String() called the parsed value's own toString, and YAML such as
+ * `dep: {toString: null}` leaves none, which crashed the walk.
  * @param {PnpmDependencies | undefined} deps The dependency block.
  * @param {Record<string, unknown>} block The lockfile section holding the keys.
  * @returns {string[]} Keys of the dependencies the lockfile has; a workspace link has none.
  */
 function nodeKeys(deps: PnpmDependencies | undefined, block: Record<string, unknown>): string[] {
   return Object.entries(deps ?? {}).flatMap(([dep, value]) => {
-    const ref = (value as { version?: string } | null)?.version ?? String(value)
+    const reference: unknown = (value as { version?: unknown } | null)?.version ?? value
+    const ref = typeof reference === 'string' ? reference : JSON.stringify(reference)
     return [`${dep}@${ref}`, `/${dep}@${ref}`, ref].find(key => Object.hasOwn(block, key)) ?? []
   })
 }

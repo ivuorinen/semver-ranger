@@ -34,6 +34,7 @@ src/
 
 test/
   cli.test.ts     # Spawns the CLI: flags, exit codes, warnings
+  hooks.test.ts   # Runs the .claude/hooks guards on Bash commands
   fixtures/       # Sample lockfiles for parser tests
   analyzer/ cache/ graph/ output/ parsers/ registry/   # Mirror src/
 ```

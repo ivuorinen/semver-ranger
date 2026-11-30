@@ -394,6 +394,40 @@ describe('computeIntersection bounds and growth', () => {
     assert.strictEqual(result.conflicts.length, 1)
   })
 
+  // Regression: semver.minVersion never tries a prerelease that an upper bound
+  // opens, so a group only 1.0.1-alpha and the like satisfy was dropped as empty.
+  it('keeps a group that only prereleases satisfy', () => {
+    const { intersection } = computeIntersection([entry('>1.0.0 <1.0.1-beta || >=2.0.0')])
+    assert.ok(
+      intersection !== null && semver.satisfies('1.0.1-alpha', intersection),
+      String(intersection)
+    )
+  })
+
+  it('does not report a lone prerelease-only range as a conflict', () => {
+    const result = computeIntersection([entry('>1.0.0 <1.0.1-beta')])
+    assert.deepStrictEqual(result.conflicts, [])
+    assert.ok(result.intersection !== null && semver.satisfies('1.0.1-alpha', result.intersection))
+  })
+
+  // Both sides must open 1.0.1 to prereleases: `>=1.0.0` would rightly close it.
+  it('keeps a prerelease-only group through an intersection', () => {
+    const { intersection } = computeIntersection([
+      entry('>1.0.0 <1.0.1-beta || >=2.0.0', 'a'),
+      entry('<1.0.1-rc || >=2.0.0', 'b')
+    ])
+    assert.ok(
+      intersection !== null && semver.satisfies('1.0.1-alpha', intersection),
+      String(intersection)
+    )
+  })
+
+  it('still rejects a group whose opened prereleases lie below its lower bound', () => {
+    const result = computeIntersection([entry('>=1.0.1 <1.0.1-beta')])
+    assert.strictEqual(result.intersection, null)
+    assert.strictEqual(result.conflicts.length, 1)
+  })
+
   // Regression: ties were broken with localeCompare, whose order follows the
   // user's locale. English collation puts `alpha` before `Alpha`; code units, the
   // same everywhere, put `A` first.

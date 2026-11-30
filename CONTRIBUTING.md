@@ -49,7 +49,9 @@ syntax and large files. CI does not run these hooks, so install them with
 
 Tests use Node's built-in runner and live in `test/`, mirroring `src/`.
 `test/cli.test.ts` covers flags, exit codes and warnings by running the CLI in a
-child process. A bug fix needs a test that fails without it.
+child process, and `test/hooks.test.ts` runs the `.claude/hooks` guards the same
+way; coverage does not reach the hooks, which live outside `src/`. A bug fix
+needs a test that fails without it.
 
 `npm run cov` runs the tests and fails below 100% of lines, branches and
 functions in `src/`, counting files no test loads and the CLI child processes.

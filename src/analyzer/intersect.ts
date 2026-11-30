@@ -97,6 +97,30 @@ function andGroups(
 }
 
 /**
+ * Tells whether any version satisfies a range, checking each OR-group alone.
+ *
+ * semver.minVersion tries one candidate: the lowest release a group's lower
+ * bounds allow, or a prerelease lower bound. `>1.0.0 <1.0.1-beta` came back null
+ * though 1.0.1-alpha satisfies it: the upper bound's prerelease opens 1.0.1 to
+ * prereleases, and minVersion never tries one, so the group was dropped as
+ * empty. The lowest prerelease of each tuple a comparator opens is the candidate
+ * it misses. Over a whole range minVersion also tests only the lowest group.
+ * @param {string} range A valid range.
+ * @returns {boolean} False only when no version satisfies any group.
+ */
+function satisfiable(range: string): boolean {
+  return new semver.Range(range).set.some(comparators => {
+    const group = new semver.Range(comparators.map(({ value }) => value).join(' '))
+    if (semver.minVersion(group) !== null) return true
+    return comparators.some(
+      ({ semver: version }) =>
+        version.prerelease.length > 0 &&
+        group.test(`${version.major}.${version.minor}.${version.patch}-0`)
+    )
+  })
+}
+
+/**
  * Computes the logical AND of two semver ranges as a new range string.
  *
  * Range strings must never be intersected by concatenation: in semver grammar
@@ -119,8 +143,7 @@ function andRanges(a: string, b: string): string | null {
       const combined = andGroups(groupA, groupB)
       if (combined === null) continue
       const group = simplifyGroup(combined)
-      // minVersion is null exactly when the group is unsatisfiable (e.g. ">=18 <17")
-      if (semver.minVersion(group) === null) continue
+      if (!satisfiable(group)) continue
       groups.add(group)
     }
   }
@@ -131,16 +154,13 @@ function andRanges(a: string, b: string): string | null {
 /**
  * Drops a range's unsatisfiable OR-groups.
  *
- * Each group is checked on its own, as andRanges checks the groups it builds:
- * semver.minVersion over a whole range tests only the lowest group's candidate.
+ * Each group is checked on its own, as andRanges checks the groups it builds.
  * A group keeps its own comparators, so its prerelease permissions survive.
  * @param {string} range A valid range.
  * @returns {string | null} The satisfiable groups, or null when there are none.
  */
 function liveGroups(range: string): string | null {
-  const groups = new semver.Range(range).set
-    .map(simplifyGroup)
-    .filter(group => semver.minVersion(group) !== null)
+  const groups = new semver.Range(range).set.map(simplifyGroup).filter(satisfiable)
   return groups.length === 0 ? null : [...new Set(groups)].join(' || ')
 }
 
@@ -275,7 +295,7 @@ export function computeIntersection(ranges: RangeEntry[]): IntersectionResult {
 
   // The seed is accepted unchecked, so when every range is unsatisfiable the
   // winning seed would escape blame, or be reported as the safe range if alone.
-  if (semver.minVersion(best.combined) === null) {
+  if (!satisfiable(best.combined)) {
     return { intersection: null, conflicts: [...best.accepted, ...best.conflicts], invalid }
   }
 
@@ -292,11 +312,15 @@ export function computeIntersection(ranges: RangeEntry[]): IntersectionResult {
  * Manifests are not validated, so a value can be a number or null. The prefix
  * keeps such a value out of the intersection and visible as unparseable; passed
  * through as it was, it crashed the table renderer and lost the whole run.
+ * An object is written as JSON: String() calls its own toString, and parsed JSON
+ * such as `{"toString":null}` leaves none to call, which threw and lost the run.
  * @param {unknown} value The declared constraint.
  * @returns {string} The range text.
  */
 function rangeText(value: unknown): string {
-  return typeof value === 'string' ? value : `not a string: ${String(value)}`
+  if (typeof value === 'string') return value
+  const text = typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value)
+  return `not a string: ${text}`
 }
 
 /**

@@ -8,6 +8,7 @@ import {
   filterReadsManifest,
   filtersAfterRegistry
 } from '../../src/graph/index.ts'
+import { parsePnpmLockfile } from '../../src/parsers/pnpm.ts'
 import type { LockfileType, Package } from '../../src/types.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'semver-ranger-graph-'))
@@ -283,7 +284,17 @@ packages:
       inner: 1.0.0
   inner@1.0.0: {}`
     )
-    assert.deepStrictEqual(kept([`dep@${url}`, 'inner@1.0.0'], content, 'pnpm'), [])
+    // Parsed rather than built with pkg(), which splits at the last @: the filter
+    // joins name and version back together, so a wrong boundary would still match.
+    const packages = parsePnpmLockfile(content)
+    assert.deepStrictEqual(
+      packages.map(({ name, version }) => [name, version]),
+      [
+        ['dep', url],
+        ['inner', '1.0.0']
+      ]
+    )
+    assert.deepStrictEqual(filterDevPackages(packages, project(), content, 'pnpm'), [])
   })
 
   it('tolerates an entry with no body, a key with no version and a null reference', () => {
@@ -294,6 +305,20 @@ packages:
       nothing: null`,
       `  tool@1.0.0:
   no-version: {}`
+    )
+    assert.deepStrictEqual(kept(['tool@1.0.0', 'other@1.0.0'], content, 'pnpm'), ['other@1.0.0'])
+  })
+
+  // Regression: String() called the reference's own toString, and this YAML
+  // leaves none, so --no-dev crashed with a stack trace.
+  it('skips a reference that is a mapping without a version or a usable toString', () => {
+    const content = v9(
+      `  .:
+    devDependencies:
+      tool: {specifier: ^1, version: 1.0.0}
+      odd: {toString: null}
+      odder: {specifier: ^1, version: {toString: null}}`,
+      '  tool@1.0.0: {}'
     )
     assert.deepStrictEqual(kept(['tool@1.0.0', 'other@1.0.0'], content, 'pnpm'), ['other@1.0.0'])
   })
@@ -425,6 +450,58 @@ describe('filterDevPackages on yarn classic lockfiles', () => {
     )
   })
 
+  // Regression: spreading the blocks let dependencies override the range yarn.lock
+  // records, so the production root missed its entry and --no-dev dropped the package.
+  // yarn.lock holds only x@^1, which the dev-only tool also asks for.
+  for (const [label, rootManifest] of [
+    [
+      'the optional range over the regular one',
+      {
+        optionalDependencies: { x: '^1' },
+        dependencies: { x: '^2' },
+        devDependencies: { tool: '^1' }
+      }
+    ],
+    [
+      'the regular range over a wildcard optional one',
+      {
+        optionalDependencies: { x: '*' },
+        dependencies: { x: '^1' },
+        devDependencies: { tool: '^1' }
+      }
+    ],
+    [
+      'the dev range for a wildcard regular one, as production',
+      { dependencies: { x: '*' }, devDependencies: { x: '^1', tool: '^1' } }
+    ]
+  ] as const) {
+    it(`asks for ${label}, as Yarn's normalized manifest does`, () => {
+      const content = [
+        entry('x@^1', '1.0.0'),
+        entry('tool@^1', '1.0.0', '  dependencies:\n    x "^1"\n')
+      ].join('\n')
+      const dir = project({ 'package.json': rootManifest })
+      assert.deepStrictEqual(kept(['x@1.0.0', 'tool@1.0.0'], content, 'yarn-classic', dir), [
+        'x@1.0.0'
+      ])
+    })
+  }
+
+  it('keeps a wildcard or empty range when no block offers another', () => {
+    const content = [
+      entry('x@*', '1.0.0'),
+      entry('"y@"', '1.0.0'),
+      entry('tool@^1', '1.0.0', '  dependencies:\n    x "*"\n    y ""\n')
+    ].join('\n')
+    const dir = project({
+      'package.json': { dependencies: { x: '*', y: '' }, devDependencies: { tool: '^1' } }
+    })
+    assert.deepStrictEqual(
+      kept(['x@1.0.0', 'y@1.0.0', 'tool@1.0.0'], content, 'yarn-classic', dir),
+      ['x@1.0.0', 'y@1.0.0']
+    )
+  })
+
   it('tells versions of one package apart by the range that asked for them', () => {
     const content = [
       entry('foo@^1', '1.0.0'),
@@ -478,9 +555,23 @@ describe('filterDevPackages on yarn classic lockfiles', () => {
     assert.deepStrictEqual(kept(['b@1.0.0'], content, 'yarn-classic', dir), [])
   })
 
-  it('removes nothing without a package.json', () => {
-    const content = entry('tool@^1', '1.0.0')
-    assert.deepStrictEqual(kept(['tool@1.0.0'], content, 'yarn-classic'), ['tool@1.0.0'])
+  // Regression: a root package.json removed during the registry pass read as {},
+  // so nothing looked dev-only and --no-dev passed every package off as production.
+  it('refuses a project whose package.json is missing', () => {
+    const dir = project()
+    assert.throws(
+      () => kept(['tool@1.0.0'], entry('tool@^1', '1.0.0'), 'yarn-classic', dir),
+      (err: Error) => err.message === `--no-dev needs a readable package.json in ${dir}`
+    )
+  })
+
+  it('refuses a project whose package.json cannot be parsed', () => {
+    const dir = project({ 'package.json': '{ not json' })
+    const prefix = `--no-dev needs a readable package.json in ${dir}: `
+    assert.throws(
+      () => kept(['tool@1.0.0'], entry('tool@^1', '1.0.0'), 'yarn-classic', dir),
+      (err: Error) => err.message.startsWith(prefix) && err.message.length > prefix.length
+    )
   })
 
   describe('workspaces', () => {
@@ -616,6 +707,48 @@ describe('filterDevPackages on yarn classic lockfiles', () => {
       const all = ['host@1.0.0', 'react@18.3.1', 'react-dom@18.3.1', 'loose@1.4.0']
       assert.deepStrictEqual(kept(all, content, 'yarn-classic', dir()), ['host@1.0.0'])
     })
+
+    /**
+     * Filters the fixture with host peering on the given packages.
+     * @param {Record<string, unknown>} peerDependencies Host's peers; values are unchecked.
+     * @returns {string[]} The names of the surviving packages.
+     */
+    function keptWithPeers(peerDependencies: Record<string, unknown>): string[] {
+      const packages = [
+        { name: 'host', version: '1.0.0', peerDependencies },
+        { name: 'react', version: '18.3.1' },
+        { name: 'react-dom', version: '18.3.1' },
+        { name: 'loose', version: '1.4.0' }
+      ] as Package[]
+      return filterDevPackages(packages, dir(), content, 'yarn-classic').map(p => p.name)
+    }
+
+    // Regression: a dev root was promoted on its name alone, so a copy Yarn does not
+    // link as the peer, because its version misses the range, counted as production.
+    it('ignores a dev root whose version does not satisfy the peer range', () => {
+      assert.deepStrictEqual(keptWithPeers({ react: '^17' }), ['host'])
+    })
+
+    it('links a dev root for a wildcard peer range', () => {
+      assert.deepStrictEqual(keptWithPeers({ react: '*' }), ['host', 'react', 'loose'])
+    })
+
+    it('ignores a peer range that is not a string', () => {
+      assert.deepStrictEqual(keptWithPeers({ react: 18 }), ['host'])
+    })
+
+    it('ignores a dev root that yarn.lock does not resolve', () => {
+      const missing = project({
+        'package.json': { dependencies: { host: '^1' }, devDependencies: { ghost: '^1' } }
+      })
+      const packages: Package[] = [
+        { name: 'host', version: '1.0.0', peerDependencies: { ghost: '^1' } }
+      ]
+      assert.deepStrictEqual(
+        filterDevPackages(packages, missing, content, 'yarn-classic').map(p => p.name),
+        ['host']
+      )
+    })
   })
 })
 
@@ -704,10 +837,13 @@ describe('filterDevPackages on yarn berry lockfiles', () => {
     const dir = project()
     assert.throws(
       () => kept(['tool@1.0.0'], content, 'yarn-berry', dir),
-      new RegExp(`^Error: --no-dev needs a readable package\\.json in ${dir}$`, 'u')
+      // Compared as text: a temporary directory such as /tmp/build(qa) is not a pattern.
+      (err: Error) => err.message === `--no-dev needs a readable package.json in ${dir}`
     )
   })
 
+  // Regression: a member whose package.json held invalid JSON was skipped without a
+  // word, so its dev constraints stayed in the production result.
   it('refuses a workspace member whose package.json cannot be parsed', () => {
     const content = lockOf(
       workspace('root', '.', {}),
@@ -763,6 +899,37 @@ describe('filterDevPackages on yarn berry lockfiles', () => {
     assert.deepStrictEqual(kept(['sibling@0.0.0-use.local'], content, 'yarn-berry', dir), [
       'sibling@0.0.0-use.local'
     ])
+  })
+
+  // Regression: a workspace reference missed every node and fell back by name, so
+  // a registry copy of the member's name, needed only by a dev tool, became production.
+  it('does not resolve a workspace reference to a registry package of that name', () => {
+    const content = lockOf(
+      workspace('root', '.', { lib: 'workspace:*', tool: 'npm:^1' }),
+      workspace('lib', 'packages/lib', {}),
+      entry('lib@npm:^1', '1.0.0'),
+      entry('tool@npm:^1', '1.0.0', { lib: 'npm:^1' })
+    )
+    const dir = project({
+      'package.json': {
+        dependencies: { lib: 'workspace:*' },
+        devDependencies: { tool: '^1' },
+        workspaces: ['packages/*']
+      },
+      'packages/lib/package.json': {}
+    })
+    assert.deepStrictEqual(kept(['lib@1.0.0', 'tool@1.0.0'], content, 'yarn-berry', dir), [])
+  })
+
+  it('reaches nothing for a dependency the lockfile has no entry of that name for', () => {
+    const content = lockOf(
+      workspace('root', '.', { ghost: 'npm:^1', tool: 'npm:^1' }),
+      entry('tool@npm:^1', '1.0.0')
+    )
+    const dir = project({
+      'package.json': { dependencies: { ghost: '^1' }, devDependencies: { tool: '^1' } }
+    })
+    assert.deepStrictEqual(kept(['tool@1.0.0'], content, 'yarn-berry', dir), [])
   })
 
   // Regression: debug still asks for ms 2.1.2, which the lockfile no longer has.
