@@ -55,7 +55,7 @@
     "@ivuorinen/markdownlint-config": "^2",
     "@ivuorinen/prettier-config": "^2",
     "@ivuorinen/semantic-release-config": "^3",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.0.0",
     "@types/semver": "^7.8.0",
     "typescript": "^6.0.2",
     "typescript-eslint": "^8.67.0"
