@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Package } from '../types.js'
+import { isRecord } from '../cache/index.ts'
+import type { Package } from '../types.ts'
 
 interface PackageManifest {
   version?: string
@@ -10,15 +11,19 @@ interface PackageManifest {
 
 /**
  * Reads a package manifest from the local node_modules directory.
- * @param {string} name The package name.
+ *
+ * Only a JSON object counts: `[]` or `"x"` passed the version check, so the
+ * package was marked as having metadata and offline left it out of the
+ * failures although nothing had established its constraints.
+ * @param {string} name The package's installed name.
  * @param {string} projectDir The root project directory.
- * @returns {PackageManifest | null} The manifest or null if not found.
+ * @returns {PackageManifest | null} The manifest, or null if missing or not an object.
  */
 function readLocalManifest(name: string, projectDir: string): PackageManifest | null {
   try {
     const pkgPath = join(projectDir, 'node_modules', name, 'package.json')
-    const content = readFileSync(pkgPath, 'utf8')
-    return JSON.parse(content) as PackageManifest
+    const parsed: unknown = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    return isRecord(parsed) ? parsed : null
   } catch {
     return null
   }
@@ -30,20 +35,22 @@ function readLocalManifest(name: string, projectDir: string): PackageManifest | 
  * node_modules holds a single hoisted copy per package name, while a lockfile
  * may list several versions of that name. The manifest is only applied when its
  * version matches, so a hoisted copy never lends its constraints to a
- * different version of the same package.
+ * different version of the same package. An aliased package is read from the
+ * directory it is installed under, which is the alias and not its real name.
  * @param {Package[]} packages List of packages to resolve.
  * @param {string} projectDir The root project directory.
- * @returns {Promise<Package[]>} Packages enriched with local manifest data.
+ * @returns {Package[]} Packages enriched with local manifest data.
  */
-export async function resolveLocal(packages: Package[], projectDir: string): Promise<Package[]> {
+export function resolveLocal(packages: Package[], projectDir: string): Package[] {
   return packages.map(pkg => {
-    const manifest = readLocalManifest(pkg.name, projectDir)
+    const manifest = readLocalManifest(pkg.alias ?? pkg.name, projectDir)
     if (manifest === null) return pkg
     if (typeof manifest.version === 'string' && manifest.version !== pkg.version) return pkg
     return {
       ...pkg,
       engines: manifest.engines ?? pkg.engines,
-      peerDependencies: manifest.peerDependencies ?? pkg.peerDependencies
+      peerDependencies: manifest.peerDependencies ?? pkg.peerDependencies,
+      hasMetadata: true
     }
   })
 }

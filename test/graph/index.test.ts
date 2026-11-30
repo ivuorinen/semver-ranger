@@ -1,172 +1,371 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { filterDevPackages, buildEdgeMap } from '../../src/graph/index.js'
-import type { Package } from '../../src/types.js'
+import {
+  filterDevPackages,
+  filterReadsManifest,
+  filtersAfterRegistry
+} from '../../src/graph/index.ts'
+import { parsePnpmLockfile } from '../../src/parsers/pnpm.ts'
+import type { LockfileType } from '../../src/types.ts'
+import { kept, project } from './helpers.ts'
 
-const currentDir = dirname(fileURLToPath(import.meta.url))
-const fixturesDir = join(currentDir, '../fixtures')
+describe('what each format needs before it can filter', () => {
+  const types: LockfileType[] = ['npm', 'pnpm', 'yarn-classic', 'yarn-berry']
 
-// express is a prod dep, body-parser is its transitive dep, typescript is a dev dep
-const allPackages: Package[] = [
-  { name: 'express', version: '4.18.2' },
-  { name: 'body-parser', version: '1.20.1' },
-  { name: 'typescript', version: '5.0.4' }
-]
-
-describe('filterDevPackages', () => {
-  it('excludes packages only reachable via devDependencies (npm)', () => {
-    const content = readFileSync(join(fixturesDir, 'package-lock.json'), 'utf8')
-    const result = filterDevPackages(allPackages, fixturesDir, content, 'npm')
-    const names = new Set(result.map(p => p.name))
-    assert.ok(names.has('express'), 'express kept (prod dep)')
-    assert.ok(!names.has('typescript'), 'typescript excluded (dev dep)')
+  // Regression: the CLI hard-coded this; it belongs beside the format dispatch.
+  it('filters only Yarn Classic after the registry pass, as yarn.lock records no peers', () => {
+    assert.deepStrictEqual(types.filter(filtersAfterRegistry), ['yarn-classic'])
   })
 
-  it('excludes packages only reachable via devDependencies (pnpm)', () => {
-    const content = readFileSync(join(fixturesDir, 'pnpm-lock.yaml'), 'utf8')
-    const result = filterDevPackages(allPackages, fixturesDir, content, 'pnpm')
-    const names = new Set(result.map(p => p.name))
-    assert.ok(names.has('express'), 'express kept')
-    assert.ok(!names.has('typescript'), 'typescript excluded')
-  })
-
-  it('retains packages shared between prod and dev', () => {
-    const sharedDir = join(fixturesDir, 'graph-shared')
-    const content = readFileSync(join(fixturesDir, 'package-lock.json'), 'utf8')
-    const shared: Package[] = [
-      { name: 'express', version: '4.18.2' },
-      { name: 'typescript', version: '5.0.4' }
-    ]
-    const result = filterDevPackages(shared, sharedDir, content, 'npm')
-    const names = result.map(p => p.name)
-    assert.ok(names.includes('typescript'), 'typescript retained when also a prod dep')
-  })
-
-  it('returns packages unchanged when package.json not found', () => {
-    const content = readFileSync(join(fixturesDir, 'package-lock.json'), 'utf8')
-    const result = filterDevPackages(allPackages, '/nonexistent/path/xyz', content, 'npm')
-    assert.strictEqual(result.length, allPackages.length)
-  })
-
-  it('npm v1 lockfile: follows requires edges', () => {
-    const v1Content = JSON.stringify({
-      lockfileVersion: 1,
-      dependencies: {
-        express: { version: '4.18.2', requires: { 'body-parser': '1.20.1' } },
-        'body-parser': { version: '1.20.1', requires: {} },
-        typescript: { version: '5.0.4', requires: {} }
-      }
-    })
-    // fixturesDir has package.json with express as prod dep, typescript as devDep
-    const result = filterDevPackages(allPackages, fixturesDir, v1Content, 'npm')
-    const names = new Set(result.map(p => p.name))
-    assert.ok(names.has('express'), 'express retained (prod dep)')
-    assert.ok(names.has('body-parser'), 'body-parser retained (transitive prod)')
-    assert.ok(!names.has('typescript'), 'typescript excluded (dev only)')
-  })
-
-  it('yarn-classic: excludes dev-only packages', () => {
-    const content = readFileSync(join(fixturesDir, 'yarn-classic.lock'), 'utf8')
-    // fixturesDir/package.json: express+react=prod, typescript+vite=dev
-    const result = filterDevPackages(allPackages, fixturesDir, content, 'yarn-classic')
-    const names = new Set(result.map(p => p.name))
-    assert.ok(names.has('express'), 'express retained')
-    assert.ok(!names.has('typescript'), 'typescript excluded')
-  })
-
-  it('yarn-berry: excludes dev-only packages using package.json roots (no lockfile edges)', () => {
-    const content = readFileSync(join(fixturesDir, 'yarn-berry.lock'), 'utf8')
-    // yarn-berry buildEdgeMap is a no-op (empty edge map), but filterDevPackages
-    // still uses package.json roots: typescript is a devDep root and not in prod,
-    // so it is excluded even without lockfile edge data.
-    const result = filterDevPackages(allPackages, fixturesDir, content, 'yarn-berry')
-    const names = new Set(result.map(p => p.name))
-    assert.ok(names.has('express'), 'express retained (prod dep root)')
-    assert.ok(!names.has('typescript'), 'typescript excluded (dev dep root)')
-  })
-
-  it('returns all packages when projectDir has no package.json', () => {
-    const packages = [{ name: 'express', version: '4.18.2' }]
-    const result = filterDevPackages(packages, '/nonexistent-12345', '{}', 'npm')
-    assert.deepStrictEqual(result, packages)
-  })
-
-  it('yarn-classic: scoped packages appear as keys in edge map', () => {
-    const yarnClassicContent = [
-      '"@scope/pkg@^1.0.0":',
-      '  version "1.0.0"',
-      '  resolved "https://registry.example.com/@scope/pkg/-/pkg-1.0.0.tgz"',
-      '  dependencies:',
-      '    lodash "^4.0.0"',
-      '',
-      'lodash@^4.0.0:',
-      '  version "4.17.21"',
-      '  resolved "https://registry.example.com/lodash/-/lodash-4.17.21.tgz"'
-    ].join('\n')
-
-    const edges = buildEdgeMap(yarnClassicContent, 'yarn-classic')
-    assert.ok(edges.has('@scope/pkg'), '@scope/pkg must appear as a key in the edge map')
-    assert.deepStrictEqual(edges.get('@scope/pkg'), ['lodash'])
+  // Regression: --no-dev demanded package.json for npm and pnpm too.
+  it('reads package.json only for the Yarn formats', () => {
+    assert.deepStrictEqual(types.filter(filterReadsManifest), ['yarn-classic', 'yarn-berry'])
   })
 })
 
-describe('buildEdgeMap nested and berry formats', () => {
-  // Regression: nested keys were kept as "a/node_modules/b", which no edge list
-  // ever references, so BFS stopped at the first non-hoisted package.
-  it('keys nested npm packages by name, not by path', () => {
-    const lock = JSON.stringify({
-      lockfileVersion: 3,
-      packages: {
-        '': {},
-        'node_modules/app-dep': { version: '1.0.0', dependencies: { nested: '^1' } },
-        'node_modules/app-dep/node_modules/nested': {
+describe('filterDevPackages on npm lockfiles', () => {
+  const lock = (packages: Record<string, unknown>): string =>
+    JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'root' }, ...packages } })
+
+  it('removes the entries npm flags as dev and keeps the rest', () => {
+    const content = lock({
+      'node_modules/prod': { version: '1.0.0' },
+      'node_modules/tool': { version: '1.0.0', dev: true }
+    })
+    assert.deepStrictEqual(kept(['prod@1.0.0', 'tool@1.0.0'], content, 'npm'), ['prod@1.0.0'])
+  })
+
+  it('reads the flag at every depth of a v1 tree', () => {
+    const content = JSON.stringify({
+      lockfileVersion: 1,
+      dependencies: {
+        prod: { version: '1.0.0' },
+        tool: {
           version: '1.0.0',
-          dependencies: { deep: '^1' }
-        },
-        'node_modules/deep': { version: '1.0.0' }
+          dev: true,
+          dependencies: { inner: { version: '2.0.0', dev: true } }
+        }
       }
     })
-    const edges = buildEdgeMap(lock, 'npm')
-    assert.deepStrictEqual(edges.get('nested'), ['deep'])
-    assert.strictEqual(edges.has('app-dep/node_modules/nested'), false)
+    assert.deepStrictEqual(kept(['prod@1.0.0', 'tool@1.0.0', 'inner@2.0.0'], content, 'npm'), [
+      'prod@1.0.0'
+    ])
   })
 
-  it('unions dependencies when a name appears hoisted and nested', () => {
-    const lock = JSON.stringify({
-      lockfileVersion: 3,
-      packages: {
-        '': {},
-        'node_modules/dup': { version: '2.0.0', dependencies: { a: '^1' } },
-        'node_modules/other/node_modules/dup': { version: '1.0.0', dependencies: { b: '^1' } }
-      }
+  it('keeps optional, peer and dev-or-optional entries, which production installs', () => {
+    const content = lock({
+      'node_modules/a': { version: '1.0.0', optional: true },
+      'node_modules/b': { version: '1.0.0', peer: true },
+      'node_modules/c': { version: '1.0.0', devOptional: true }
     })
-    const edges = buildEdgeMap(lock, 'npm')
-    assert.deepStrictEqual([...(edges.get('dup') ?? [])].sort(), ['a', 'b'])
+    const all = ['a@1.0.0', 'b@1.0.0', 'c@1.0.0']
+    assert.deepStrictEqual(kept(all, content, 'npm'), all)
   })
 
-  // Regression: yarn-berry returned an empty map, silently reducing --no-dev to
-  // "drop direct devDependencies only".
-  it('builds an edge map for yarn berry lockfiles', () => {
-    const content = `__metadata:
-  version: 6
+  it('removes a dev-only nested version and keeps the production one', () => {
+    const content = lock({
+      'node_modules/foo': { version: '1.0.0' },
+      'node_modules/tool/node_modules/foo': { version: '2.0.0', dev: true }
+    })
+    assert.deepStrictEqual(kept(['foo@1.0.0', 'foo@2.0.0'], content, 'npm'), ['foo@1.0.0'])
+  })
 
-"webpack@npm:5.90.0":
-  version: 5.90.0
-  dependencies:
-    tapable: "npm:^2.1.1"
-  languageName: node
-  linkType: hard
+  it('keeps a version installed both as a dev copy and a production copy', () => {
+    const content = lock({
+      'node_modules/a/node_modules/foo': { version: '1.0.0' },
+      'node_modules/tool/node_modules/foo': { version: '1.0.0', dev: true }
+    })
+    assert.deepStrictEqual(kept(['foo@1.0.0'], content, 'npm'), ['foo@1.0.0'])
+  })
 
-"tapable@npm:2.2.1":
-  version: 2.2.1
-  languageName: node
-  linkType: hard
+  it('matches an alias through its real package', () => {
+    const content = lock({ 'node_modules/nick': { name: 'real', version: '1.0.0', dev: true } })
+    assert.deepStrictEqual(kept(['real@1.0.0'], content, 'npm'), [])
+  })
+
+  it('keeps a package the lockfile does not mention', () => {
+    assert.deepStrictEqual(kept(['ghost@1.0.0'], lock({}), 'npm'), ['ghost@1.0.0'])
+  })
+})
+
+describe('filterDevPackages on pnpm lockfiles', () => {
+  const v9 = (importers: string, snapshots: string): string =>
+    `lockfileVersion: '9.0'\nimporters:\n${importers}\nsnapshots:\n${snapshots}\n`
+
+  it('walks production and dev roots through their dependencies', () => {
+    const content = v9(
+      `  .:
+    dependencies:
+      prod: {specifier: ^1, version: 1.0.0}
+    devDependencies:
+      tool: {specifier: ^1, version: 1.0.0}`,
+      `  prod@1.0.0:
+    dependencies:
+      shared: 1.0.0
+  tool@1.0.0:
+    dependencies:
+      shared: 1.0.0
+      transitive: 1.0.0
+  shared@1.0.0: {}
+  transitive@1.0.0: {}`
+    )
+    const all = ['prod@1.0.0', 'shared@1.0.0', 'tool@1.0.0', 'transitive@1.0.0']
+    assert.deepStrictEqual(kept(all, content, 'pnpm'), ['prod@1.0.0', 'shared@1.0.0'])
+  })
+
+  it('reads a v6 lockfile with the root blocks at the top level', () => {
+    const content = `lockfileVersion: '6.0'
+dependencies:
+  prod: {specifier: ^1, version: 1.0.0}
+devDependencies:
+  nick: {specifier: npm:real@1, version: /real@1.0.0}
+  tool: {specifier: ^1, version: 1.0.0}
+packages:
+  /prod@1.0.0:
+    dependencies:
+      shared: 1.0.0
+  /tool@1.0.0:
+    dependencies:
+      shared: 1.0.0
+      transitive: 1.0.0
+  /real@1.0.0: {}
+  /shared@1.0.0: {}
+  /transitive@1.0.0: {}
 `
-    const edges = buildEdgeMap(content, 'yarn-berry')
-    assert.deepStrictEqual(edges.get('webpack'), ['tapable'])
-    assert.deepStrictEqual(edges.get('tapable'), [])
+    const all = ['prod@1.0.0', 'real@1.0.0', 'shared@1.0.0', 'tool@1.0.0', 'transitive@1.0.0']
+    assert.deepStrictEqual(kept(all, content, 'pnpm'), ['prod@1.0.0', 'shared@1.0.0'])
+  })
+
+  // Regression: optional dependencies were never followed, so these were reachable from nothing.
+  it('counts optional dependencies of the root and of packages as production', () => {
+    const content = v9(
+      `  .:
+    optionalDependencies:
+      opt: {specifier: ^1, version: 1.0.0}
+    devDependencies:
+      tool: {specifier: ^1, version: 1.0.0}`,
+      `  opt@1.0.0:
+    optionalDependencies:
+      inner: 1.0.0
+  tool@1.0.0:
+    dependencies:
+      inner: 1.0.0
+  inner@1.0.0: {}`
+    )
+    assert.deepStrictEqual(kept(['opt@1.0.0', 'inner@1.0.0', 'tool@1.0.0'], content, 'pnpm'), [
+      'opt@1.0.0',
+      'inner@1.0.0'
+    ])
+  })
+
+  it('walks every workspace importer', () => {
+    const content = v9(
+      `  .: {}
+  packages/a:
+    dependencies:
+      ms: {specifier: ^2, version: 2.1.3}
+      sibling: {specifier: workspace:*, version: link:../sibling}
+    devDependencies:
+      debug: {specifier: ^4, version: 4.3.7}`,
+      `  ms@2.1.3: {}
+  debug@4.3.7: {}`
+    )
+    assert.deepStrictEqual(kept(['ms@2.1.3', 'debug@4.3.7'], content, 'pnpm'), ['ms@2.1.3'])
+  })
+
+  // Regression: a dev alias never matched, because the importer key is not the real name.
+  it('follows an aliased root to the package it names', () => {
+    const content = v9(
+      `  .:
+    devDependencies:
+      nick: {specifier: npm:real@1, version: real@1.0.0}`,
+      '  real@1.0.0: {}'
+    )
+    assert.deepStrictEqual(kept(['real@1.0.0'], content, 'pnpm'), [])
+  })
+
+  it('tells versions of one package apart', () => {
+    const content = v9(
+      `  .:
+    dependencies:
+      foo: {specifier: ^1, version: 1.0.0}
+    devDependencies:
+      tool: {specifier: ^1, version: 1.0.0}`,
+      `  foo@1.0.0: {}
+  foo@2.0.0: {}
+  tool@1.0.0:
+    dependencies:
+      foo: 2.0.0`
+    )
+    assert.deepStrictEqual(kept(['foo@1.0.0', 'foo@2.0.0'], content, 'pnpm'), ['foo@1.0.0'])
+  })
+
+  it('tells peer-resolved variants of one package apart', () => {
+    const content = v9(
+      `  .:
+    dependencies:
+      a: {specifier: ^1, version: 1.0.0(b@1.0.0)}
+    devDependencies:
+      tool: {specifier: ^1, version: 1.0.0}`,
+      `  a@1.0.0(b@1.0.0):
+    dependencies:
+      b: 1.0.0
+  a@1.0.0(b@2.0.0):
+    dependencies:
+      b: 2.0.0
+  b@1.0.0: {}
+  b@2.0.0: {}
+  tool@1.0.0:
+    dependencies:
+      a: 1.0.0(b@2.0.0)`
+    )
+    assert.deepStrictEqual(kept(['a@1.0.0', 'b@1.0.0', 'b@2.0.0'], content, 'pnpm'), [
+      'a@1.0.0',
+      'b@1.0.0'
+    ])
+  })
+
+  // Regression: the @ in the URL was parsed as a name separator, inventing a package.
+  it('follows a dependency whose reference is a URL containing @', () => {
+    const url = 'https://r.example/pkg@1.tgz'
+    const content = v9(
+      `  .:
+    devDependencies:
+      dep: {specifier: '${url}', version: '${url}'}`,
+      `  'dep@${url}':
+    dependencies:
+      inner: 1.0.0
+  inner@1.0.0: {}`
+    )
+    // Parsed rather than built with pkg(), which splits at the last @: the filter
+    // joins name and version back together, so a wrong boundary would still match.
+    const packages = parsePnpmLockfile(content)
+    assert.deepStrictEqual(
+      packages.map(({ name, version }) => [name, version]),
+      [
+        ['dep', url],
+        ['inner', '1.0.0']
+      ]
+    )
+    assert.deepStrictEqual(filterDevPackages(packages, project(), content, 'pnpm'), [])
+  })
+
+  it('tolerates an entry with no body, a key with no version and a null reference', () => {
+    const content = v9(
+      `  .:
+    devDependencies:
+      tool: {specifier: ^1, version: 1.0.0}
+      nothing: null`,
+      `  tool@1.0.0:
+  no-version: {}`
+    )
+    assert.deepStrictEqual(kept(['tool@1.0.0', 'other@1.0.0'], content, 'pnpm'), ['other@1.0.0'])
+  })
+
+  // Regression: String() called the reference's own toString, and this YAML
+  // leaves none, so --no-dev crashed with a stack trace.
+  it('skips a reference that is a mapping without a version or a usable toString', () => {
+    const content = v9(
+      `  .:
+    devDependencies:
+      tool: {specifier: ^1, version: 1.0.0}
+      odd: {toString: null}
+      odder: {specifier: ^1, version: {toString: null}}`,
+      '  tool@1.0.0: {}'
+    )
+    assert.deepStrictEqual(kept(['tool@1.0.0', 'other@1.0.0'], content, 'pnpm'), ['other@1.0.0'])
+  })
+
+  it('reads a lockfile with no packages', () => {
+    assert.deepStrictEqual(kept(['a@1.0.0'], "lockfileVersion: '9.0'\n", 'pnpm'), ['a@1.0.0'])
+  })
+
+  it('stops at a dependency cycle', { timeout: 5000 }, () => {
+    const content = v9(
+      `  .:
+    devDependencies:
+      a: {specifier: ^1, version: 1.0.0}`,
+      `  a@1.0.0:
+    dependencies:
+      b: 1.0.0
+  b@1.0.0:
+    dependencies:
+      a: 1.0.0`
+    )
+    assert.deepStrictEqual(kept(['a@1.0.0', 'b@1.0.0'], content, 'pnpm'), [])
+  })
+
+  it('walks the lockfile that follows the env document pnpm 11+ writes first', () => {
+    const content = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    packageManagerDependencies:
+      pnpm: {specifier: 12.6.0, version: 12.6.0}
+snapshots:
+  pnpm@12.6.0: {}
+---
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      ms: {specifier: 2.1.3, version: 2.1.3}
+    devDependencies:
+      tool: {specifier: ^1, version: 1.0.0}
+snapshots:
+  ms@2.1.3: {}
+  tool@1.0.0: {}
+`
+    assert.deepStrictEqual(kept(['ms@2.1.3', 'tool@1.0.0'], content, 'pnpm'), ['ms@2.1.3'])
+  })
+
+  // Regression: v6 keys these by source, so the walk ended at them and lost what they need.
+  it('walks through v6 packages keyed by their git or directory source', () => {
+    const content = `lockfileVersion: '6.0'
+dependencies:
+  localdep: {specifier: file:../localdep, version: file:../localdep}
+  is-number: {specifier: github:me/is-number, version: github.com/me/is-number/98e8ff1}
+devDependencies:
+  tool: {specifier: ^1, version: 1.0.0}
+packages:
+  file:../localdep:
+    name: localdep
+    dependencies:
+      ms: 2.1.3
+  github.com/me/is-number/98e8ff1:
+    name: is-number
+    version: 7.0.0
+    dependencies:
+      kind: 1.0.0
+  /kind@1.0.0: {}
+  /ms@2.1.3: {}
+  /tool@1.0.0:
+    dependencies:
+      kind: 1.0.0
+      ms: 2.1.3
+`
+    const all = ['localdep@file:../localdep', 'is-number@7.0.0', 'kind@1.0.0', 'ms@2.1.3']
+    assert.deepStrictEqual(kept([...all, 'tool@1.0.0'], content, 'pnpm'), all)
+  })
+
+  // Regression: the list named a v9 git package by its real version, the walk must too.
+  it('removes a dev-only v9 git package under the version its entry records', () => {
+    const url = 'https://codeload.github.com/me/is-number/tar.gz/98e8ff1'
+    const content = `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      prod: {specifier: ^1, version: 1.0.0}
+    devDependencies:
+      is-number: {specifier: github:me/is-number, version: ${url}}
+packages:
+  is-number@${url}:
+    version: 7.0.0
+snapshots:
+  is-number@${url}: {}
+  prod@1.0.0: {}
+`
+    const ids = ['prod@1.0.0', 'is-number@7.0.0']
+    assert.deepStrictEqual(kept(ids, content, 'pnpm'), ['prod@1.0.0'])
   })
 })
