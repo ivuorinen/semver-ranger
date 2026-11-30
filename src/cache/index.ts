@@ -160,7 +160,7 @@ export function getVersionData(key: string): CachedManifest | null {
   ) {
     return null
   }
-  return entry as CachedManifest
+  return entry
 }
 
 /**
@@ -184,14 +184,16 @@ export function setVersionData(key: string, data: CachedManifest): CachedManifes
  * Entries arrive from a file on disk, so the shape cannot be assumed: a stray
  * `null` crashed the run, a missing timestamp compared as never expired, and a
  * string where an object belongs was served as constraints.
- * @param {LatestEntry | undefined} entry The stored entry.
+ * @param {unknown} entry The stored entry, as read from the file.
  * @param {number} now Current timestamp in milliseconds.
  * @returns {boolean} True when the entry can be used.
  */
-function isFresh(entry: LatestEntry | undefined, now: number): entry is LatestEntry {
+function isFresh(entry: unknown, now: number): entry is LatestEntry {
   return (
-    typeof entry?.cachedAt === 'number' &&
-    typeof entry.data?.version === 'string' &&
+    isRecord(entry) &&
+    typeof entry.cachedAt === 'number' &&
+    isRecord(entry.data) &&
+    typeof entry.data.version === 'string' &&
     isConstraintMap(entry.data.engines) &&
     isConstraintMap(entry.data.peerDependencies) &&
     now - entry.cachedAt <= TTL_24H

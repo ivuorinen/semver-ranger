@@ -51,6 +51,53 @@ function sourceOperands(tool, options) {
 }
 
 /**
+ * Tells whether an `xargs` or `find` segment deletes or moves paths, which only
+ * exist once it runs (stdin, a find walk).
+ * @param {'xargs' | 'find'} command The command.
+ * @param {string[]} rest Its words after the command name.
+ * @returns {null | typeof UNRESOLVED} UNRESOLVED when it deletes or moves.
+ */
+function runtimeRemoval(command, rest) {
+  const removes =
+    command === 'xargs'
+      ? rest.some(arg => DELETERS.has(basename(arg)) || basename(arg) === 'mv')
+      : rest.includes('-delete') || rest.some(arg => DELETERS.has(basename(arg)))
+  return removes ? UNRESOLVED : null
+}
+
+/**
+ * Skips git's global options to its subcommand, keeping where git runs: each
+ * `-C` applies relative to the one before it.
+ * @param {string[]} rest git's words after `git`.
+ * @returns {{ args: string[], dir: string }} The subcommand and its words, and the
+ * directory git runs in ('' for the current one).
+ */
+function gitSubcommand(rest) {
+  let args = rest
+  let dir = ''
+  while (args[0]?.startsWith('-')) {
+    const value = args[1]
+    if (args[0] === '-C' && typeof value === 'string') {
+      dir = isAbsolute(value) ? value : join(dir, value)
+    }
+    args = args.slice(GIT_VALUE_OPTIONS.has(args[0]) ? 2 : 1)
+  }
+  return { args, dir }
+}
+
+/**
+ * Lists the operands a deleting or moving tool removes from their current path.
+ * @param {string} tool The command's basename.
+ * @param {string[]} options Its words after the command name.
+ * @returns {string[] | null} The removed operands, or null for any other tool.
+ */
+function toolOperands(tool, options) {
+  if (tool === 'unlink') return options
+  if (tool === 'rm' || tool === 'mv') return sourceOperands(tool, options)
+  return null
+}
+
+/**
  * Returns the operands a segment removes from their current path, null when the
  * segment deletes or moves nothing, or UNRESOLVED when it deletes paths that
  * cannot be known before it runs.
@@ -66,35 +113,13 @@ function sourceOperands(tool, options) {
 function removedOperands(words) {
   const command = basename(words[0] ?? '')
   const rest = words.slice(1)
-  if (command === 'xargs') {
-    return rest.some(arg => DELETERS.has(basename(arg)) || basename(arg) === 'mv')
-      ? UNRESOLVED
-      : null
-  }
-  if (command === 'find') {
-    return rest.includes('-delete') || rest.some(arg => DELETERS.has(basename(arg)))
-      ? UNRESOLVED
-      : null
-  }
-  let args = words
-  // Where git runs: each -C applies relative to the one before it.
-  let dir = ''
-  if (command === 'git') {
-    args = rest
-    while (args[0]?.startsWith('-')) {
-      const value = args[1]
-      if (args[0] === '-C' && typeof value === 'string') {
-        dir = isAbsolute(value) ? value : join(dir, value)
-      }
-      args = args.slice(GIT_VALUE_OPTIONS.has(args[0]) ? 2 : 1)
-    }
-  }
-  const tool = basename(args[0] ?? '')
-  let removed
-  if (tool === 'unlink') removed = args.slice(1)
-  else if (tool === 'rm' || tool === 'mv') removed = sourceOperands(tool, args.slice(1))
-  else return null
-  return removed.map(operand => (dir === '' || isAbsolute(operand) ? operand : join(dir, operand)))
+  if (command === 'xargs' || command === 'find') return runtimeRemoval(command, rest)
+  const { args, dir } = command === 'git' ? gitSubcommand(rest) : { args: words, dir: '' }
+  const removed = toolOperands(basename(args[0] ?? ''), args.slice(1))
+  return (
+    removed?.map(operand => (dir === '' || isAbsolute(operand) ? operand : join(dir, operand))) ??
+    null
+  )
 }
 
 /**

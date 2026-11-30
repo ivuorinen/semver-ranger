@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
-import type { Package } from '../types.ts'
-import { readProjectManifest } from './detect.ts'
+import type { Package, PackageDeps } from '../types.ts'
+import { requiredManifest } from './detect.ts'
 import { reach, type InstallSets, type LockNode } from './reach.ts'
 
 // Protocols are open-ended, and a range can have none at all ("foo@me/foo").
@@ -175,6 +175,27 @@ function resolver(nodes: ReadonlyMap<string, LockNode>): (dep: Dependency) => st
 }
 
 /**
+ * Splits a workspace's dependencies into the ones its production install keeps
+ * and the ones only its devDependencies name.
+ * @param {PackageDeps} manifest The workspace's package.json.
+ * @param {Dependency[]} deps The workspace entry's dependencies.
+ * @returns {{ production: Dependency[], dev: Dependency[] }} The two root sets.
+ */
+function splitWorkspaceDeps(
+  manifest: PackageDeps,
+  deps: Dependency[]
+): { production: Dependency[]; dev: Dependency[] } {
+  const runtime = { ...manifest.optionalDependencies, ...manifest.dependencies }
+  const devOnly = new Set(
+    Object.keys(manifest.devDependencies ?? {}).filter(name => !Object.hasOwn(runtime, name))
+  )
+  return {
+    production: deps.filter(dep => !devOnly.has(dep.name)),
+    dev: deps.filter(dep => devOnly.has(dep.name))
+  }
+}
+
+/**
  * Walks a Yarn Berry lockfile from every workspace, as
  * `yarn workspaces focus --all --production` does.
  *
@@ -206,19 +227,9 @@ export function yarnBerryInstallSets(content: string, projectDir: string): Insta
 
     if (first.range.startsWith(WORKSPACE_PROTOCOL)) {
       const memberDir = join(projectDir, resolved.range.slice(WORKSPACE_PROTOCOL.length))
-      const { deps: manifest, error } = readProjectManifest(memberDir)
-      if (manifest === null) {
-        const reason = error === null ? '' : `: ${error}`
-        throw new Error(`--no-dev needs a readable package.json in ${memberDir}${reason}`)
-      }
-      const runtime = { ...manifest.optionalDependencies, ...manifest.dependencies }
-      const devOnly = new Set(
-        Object.keys(manifest.devDependencies ?? {}).filter(name => !Object.hasOwn(runtime, name))
-      )
-      for (const dep of deps) {
-        const roots = devOnly.has(dep.name) ? devRoots : productionRoots
-        roots.push(dep)
-      }
+      const { production, dev } = splitWorkspaceDeps(requiredManifest(memberDir), deps)
+      productionRoots.push(...production)
+      devRoots.push(...dev)
       continue
     }
 

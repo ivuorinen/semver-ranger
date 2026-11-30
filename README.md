@@ -60,15 +60,15 @@ semver-ranger [lockfile-path] [options]
 Run from your project directory to auto-detect the lockfile, or pass a path
 explicitly.
 
-| Option          | Description                                                                |
-| --------------- | -------------------------------------------------------------------------- |
-| `--offline`     | Skip registry lookups; use the lockfile, `node_modules` and the cache only |
-| `--check <pkg>` | Add a package to peer dependency analysis (repeatable)                     |
-| `--no-dev`      | Analyze only what a production install includes                            |
-| `--all`         | Show packages with no constraints too (table output only)                  |
-| `--json`        | Output JSON instead of tables (see [JSON output](#json-output))            |
-| `--version`     | Print version and exit                                                     |
-| `--help`        | Print usage and exit                                                       |
+| Option          | Description                                               |
+| --------------- | --------------------------------------------------------- |
+| `--offline`     | Skip registry lookups; read `node_modules` and the cache  |
+| `--check <pkg>` | Add a package to peer dependency analysis (repeatable)    |
+| `--no-dev`      | Analyze only what a production install includes           |
+| `--all`         | Show packages with no constraints too (table output only) |
+| `--json`        | Print JSON instead of tables ([format](#json-output))     |
+| `--version`     | Print version and exit                                    |
+| `--help`        | Print usage and exit                                      |
 
 Exit codes: `0` success, `1` unrecoverable error, `130` interrupted (SIGINT),
 `143` terminated (SIGTERM). Both signals save the cache first. Conflicts,
@@ -251,16 +251,19 @@ nvm use
 npm ci --ignore-scripts
 ```
 
-| Command             | Description                                                              |
-| ------------------- | ------------------------------------------------------------------------ |
-| `npm run build`     | Compile TypeScript to `dist/` via tsc (ESM)                              |
-| `npm run dev`       | Watch mode compilation                                                   |
-| `npm run lint`      | Check formatting, lint rules and Markdown (no writes)                    |
-| `npm run lint:md`   | Check Markdown with markdownlint (no writes)                             |
-| `npm run lint:fix`  | Apply Prettier, ESLint and markdownlint auto-fixes                       |
-| `npm run typecheck` | Type-check `tsconfig.json`, then the stricter `tsconfig.build.json`      |
-| `npm run test`      | Run tests with Node's native test runner                                 |
-| `npm run cov`       | Tests with coverage; fails below 100% (CI gate, needs the `.nvmrc` Node) |
+| Command             | Description                                            |
+| ------------------- | ------------------------------------------------------ |
+| `npm run build`     | Compile TypeScript to `dist/` via tsc (ESM)            |
+| `npm run dev`       | Watch mode compilation                                 |
+| `npm run lint`      | Check formatting, lint rules and Markdown (no writes)  |
+| `npm run lint:md`   | Check Markdown with markdownlint (no writes)           |
+| `npm run lint:fix`  | Apply Prettier, ESLint and markdownlint auto-fixes     |
+| `npm run typecheck` | Type-check `tsconfig.json`, then `tsconfig.build.json` |
+| `npm run test`      | Run tests with Node's native test runner               |
+| `npm run cov`       | Tests with coverage; fails below 100% (CI gate)        |
+
+`tsconfig.build.json` is the stricter of the two. `npm run cov` needs the Node
+version in `.nvmrc`, because older versions lack `--test-coverage-include-all`.
 
 ## Architecture
 

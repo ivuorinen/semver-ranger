@@ -241,14 +241,67 @@ describe('renderOutput', () => {
   })
 })
 
-describe('renderOutput complete report', () => {
-  const SEP = '─'.repeat(80)
-  const RULE = `  ${'─'.repeat(76)}`
-  const row = (name: string, installed: string, latest: string, range: string) =>
-    `${`  ${name}`.padEnd(28)}${installed.padEnd(12)}${latest.padEnd(12)}${range}`
-  const HEADINGS = row('Package', 'Installed', 'Latest', 'Range')
-  const CONFLICT = '⚠  conflict — no safe range'
+const SEP = '─'.repeat(80)
+const RULE = `  ${'─'.repeat(76)}`
+const reportRow = (name: string, installed: string, latest: string, range: string) =>
+  `${`  ${name}`.padEnd(28)}${installed.padEnd(12)}${latest.padEnd(12)}${range}`
+const HEADINGS = reportRow('Package', 'Installed', 'Latest', 'Range')
+const CONFLICT = '⚠  conflict — no safe range'
+// Fills the 47-column value exactly, so the next word has to wrap.
+const FULL_VALUE = '>=18.0.0 <19.0.0 || >=20.0.0 <21.0.0 || >=22.10'
 
+// The complete report on the two targets of 'renderOutput complete report'.
+const EVERY_SECTION = [
+  'semver-ranger — analyzing 3 packages',
+  '',
+  `${'  Lockfile:'.padEnd(14)}lock.json (npm)`,
+  `${'  Targets:'.padEnd(14)}node, react`,
+  '',
+  SEP,
+  '',
+  '  node (engines)   2 package(s) declare a constraint',
+  RULE,
+  `${'  Safe node range (installed):'.padEnd(32)}${CONFLICT}`,
+  `${'  Safe node range (latest):'.padEnd(32)}${CONFLICT}`,
+  '',
+  '  Declared constraints (installed):',
+  HEADINGS,
+  reportRow('express', '4.18.2', '5.0.0', '>=1.0.0 <2.0.0 || >=30'),
+  reportRow('legacy', '1.0.0', '—', '<1.0.0'),
+  '',
+  '  ⚠  Conflicts at installed (1 package(s) cause conflict):',
+  reportRow('⚠  legacy', '1.0.0', '—', '<1.0.0'),
+  '',
+  '  ⚠  Conflicts at latest (1 package(s) block upgrade):',
+  reportRow('⚠  express', '4.18.2', '5.0.0', '<1'),
+  '',
+  '  ⚠  Unparseable ranges (1 package(s), excluded from analysis):',
+  reportRow('⚠  weird', '1.0.0', '—', '>=1'),
+  `${' '.repeat(52)}${'x'.repeat(22)}`,
+  '',
+  '  All packages (no constraint declared):',
+  HEADINGS,
+  reportRow('free', '1.0.0', '2.1.0', '—'),
+  SEP,
+  '',
+  '  react (peerDependencies)   1 package(s) declare a constraint',
+  RULE,
+  `${'  Safe react range (installed):'.padEnd(33)}${FULL_VALUE}`,
+  `${' '.repeat(33)}<23`,
+  `${'  Safe react range (latest):'.padEnd(33)}^18`,
+  '',
+  '  Declared constraints (installed):',
+  HEADINGS,
+  reportRow('free', '1.0.0', '2.1.0', '^18'),
+  '',
+  '  All packages (no constraint declared):',
+  HEADINGS,
+  reportRow('express', '4.18.2', '5.0.0', '—'),
+  reportRow('legacy', '1.0.0', '—', '—'),
+  SEP
+]
+
+describe('renderOutput complete report', () => {
   const legacy = { package: 'legacy', version: '1.0.0', range: '<1.0.0' }
   // 22 characters is exactly the range column at 80 columns.
   const fullWidth = { package: 'express', version: '4.18.2', range: '>=1.0.0 <2.0.0 || >=30' }
@@ -266,8 +319,6 @@ describe('renderOutput complete report', () => {
     invalidRanges: [{ package: 'weird', version: '1.0.0', range: `>=1 ${'x'.repeat(22)}` }],
     latestInvalidRanges: []
   }
-  // Fills the 47-column value exactly, so the next word has to wrap.
-  const FULL_VALUE = '>=18.0.0 <19.0.0 || >=20.0.0 <21.0.0 || >=22.10'
   const passing: AnalysisTarget = {
     name: 'react',
     source: 'peerDependencies',
@@ -288,55 +339,7 @@ describe('renderOutput complete report', () => {
 
   it('prints every section in order, and only the sections that apply', () => {
     const output = renderOutput([failing, passing], packages, 'lock.json', 'npm', true)
-    assert.deepStrictEqual(output.split('\n'), [
-      'semver-ranger — analyzing 3 packages',
-      '',
-      `${'  Lockfile:'.padEnd(14)}lock.json (npm)`,
-      `${'  Targets:'.padEnd(14)}node, react`,
-      '',
-      SEP,
-      '',
-      '  node (engines)   2 package(s) declare a constraint',
-      RULE,
-      `${'  Safe node range (installed):'.padEnd(32)}${CONFLICT}`,
-      `${'  Safe node range (latest):'.padEnd(32)}${CONFLICT}`,
-      '',
-      '  Declared constraints (installed):',
-      HEADINGS,
-      row('express', '4.18.2', '5.0.0', '>=1.0.0 <2.0.0 || >=30'),
-      row('legacy', '1.0.0', '—', '<1.0.0'),
-      '',
-      '  ⚠  Conflicts at installed (1 package(s) cause conflict):',
-      row('⚠  legacy', '1.0.0', '—', '<1.0.0'),
-      '',
-      '  ⚠  Conflicts at latest (1 package(s) block upgrade):',
-      row('⚠  express', '4.18.2', '5.0.0', '<1'),
-      '',
-      '  ⚠  Unparseable ranges (1 package(s), excluded from analysis):',
-      row('⚠  weird', '1.0.0', '—', '>=1'),
-      `${' '.repeat(52)}${'x'.repeat(22)}`,
-      '',
-      '  All packages (no constraint declared):',
-      HEADINGS,
-      row('free', '1.0.0', '2.1.0', '—'),
-      SEP,
-      '',
-      '  react (peerDependencies)   1 package(s) declare a constraint',
-      RULE,
-      `${'  Safe react range (installed):'.padEnd(33)}${FULL_VALUE}`,
-      `${' '.repeat(33)}<23`,
-      `${'  Safe react range (latest):'.padEnd(33)}^18`,
-      '',
-      '  Declared constraints (installed):',
-      HEADINGS,
-      row('free', '1.0.0', '2.1.0', '^18'),
-      '',
-      '  All packages (no constraint declared):',
-      HEADINGS,
-      row('express', '4.18.2', '5.0.0', '—'),
-      row('legacy', '1.0.0', '—', '—'),
-      SEP
-    ])
+    assert.deepStrictEqual(output.split('\n'), EVERY_SECTION)
   })
 
   // Regression: the latest column was looked up by name, so a file copy of `a`
@@ -367,8 +370,8 @@ describe('renderOutput complete report', () => {
       'yarn',
       false
     ).split('\n')
-    assert.ok(lines.includes(row('a', '1.0.0', '—', '>=18')), lines.join('\n'))
-    assert.ok(lines.includes(row('a', '2.0.0', '3.0.0', '>=20')), lines.join('\n'))
+    assert.ok(lines.includes(reportRow('a', '1.0.0', '—', '>=18')), lines.join('\n'))
+    assert.ok(lines.includes(reportRow('a', '2.0.0', '3.0.0', '>=20')), lines.join('\n'))
   })
 
   /**

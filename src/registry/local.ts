@@ -23,7 +23,7 @@ function readLocalManifest(name: string, projectDir: string): PackageManifest | 
   try {
     const pkgPath = join(projectDir, 'node_modules', name, 'package.json')
     const parsed: unknown = JSON.parse(readFileSync(pkgPath, 'utf8'))
-    return isRecord(parsed) ? (parsed as PackageManifest) : null
+    return isRecord(parsed) ? parsed : null
   } catch {
     return null
   }

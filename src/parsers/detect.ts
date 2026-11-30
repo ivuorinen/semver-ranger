@@ -30,6 +30,27 @@ export function readProjectManifest(projectDir: string): ProjectManifest {
 }
 
 /**
+ * Reads a package.json the `--no-dev` filter cannot do without.
+ *
+ * A Yarn Classic member's used to be skipped without a word: its production
+ * dependencies stopped being roots, so what only they need looked dev-only and
+ * `--no-dev` removed it. The root's read as `{}`: the CLI checks it before the
+ * registry pass, but the filter reads it again afterwards, and one removed in
+ * between made no package dev-only, passing the whole lockfile off as production.
+ * @param {string} dir Directory holding the package.json.
+ * @returns {PackageDeps} The parsed manifest.
+ * @throws {Error} If the package.json is missing, cannot be read or parsed, or is null.
+ */
+export function requiredManifest(dir: string): PackageDeps {
+  const { deps, error } = readProjectManifest(dir)
+  if (deps === null) {
+    const reason = error === null ? '' : `: ${error}`
+    throw new Error(`--no-dev needs a readable package.json in ${dir}${reason}`)
+  }
+  return deps
+}
+
+/**
  * Checks if a yarn.lock file is a Yarn Berry (v2+) lockfile.
  * Only the header counts: the marker can appear later in a classic lockfile.
  * @param {string} lockfilePath Path to the yarn.lock file.

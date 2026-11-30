@@ -2,10 +2,10 @@ import { globSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import semver from 'semver'
 import type { Package, PackageDeps } from '../types.ts'
-import { readProjectManifest } from './detect.ts'
+import { requiredManifest } from './detect.ts'
 import { reach, type InstallSets, type LockNode } from './reach.ts'
 
-const SPECIFIER = /"([^"]+)"|([^\s,"]+)/gu
+const SPECIFIER = /"[^"]+"|[^\s,"]+/gu
 const PACKAGE_NAME = /^(@[^/]+\/[^@]+|[^@]+)@/u
 // "alias@npm:real@^1". A plain "pkg@npm:^1" has no second @ and does not match.
 const NPM_ALIAS = /^(?:@[^/]+\/[^@]+|[^@]+)@npm:(@[^/]+\/[^@]+|[^@]+)@/u
@@ -38,8 +38,9 @@ function lockLines(content: string): string[] {
  * @returns {HeaderName[]} One item per specifier; a merged header can hold aliases.
  */
 function parseHeaderNames(header: string): HeaderName[] {
-  return [...header.slice(0, -1).matchAll(SPECIFIER)].flatMap(([, quoted, bare]) => {
-    const specifier = (quoted ?? bare) as string
+  return [...header.slice(0, -1).matchAll(SPECIFIER)].flatMap(([match]) => {
+    // A quoted specifier holds no quote, so dropping them leaves its content.
+    const specifier = match.replaceAll('"', '')
     const installed = PACKAGE_NAME.exec(specifier)?.[1]
     if (typeof installed === 'undefined') return []
     return [
@@ -54,11 +55,35 @@ function parseHeaderNames(header: string): HeaderName[] {
 }
 
 /**
- * Parses a Yarn Classic (v1) lockfile and returns a list of packages.
+ * Lists the packages one entry installs that no earlier entry has.
  *
  * An alias specifier names the real package after `npm:`, and that is the name
  * the registry knows; analysing the alias looked up a package that does not
  * exist, or an unrelated one that does.
+ * @param {HeaderName[]} names The entry's header names.
+ * @param {string} version The entry's version.
+ * @param {Set<string>} seen `name@version` of packages already listed; updated.
+ * @returns {Package[]} The entry's new packages.
+ */
+function entryPackages(names: HeaderName[], version: string, seen: Set<string>): Package[] {
+  const packages: Package[] = []
+  for (const { installed, real, unpublished } of names) {
+    const dedupKey = `${real}@${version}`
+    if (seen.has(dedupKey)) continue
+    seen.add(dedupKey)
+    const aliased = !names.some(other => other.installed === real)
+    packages.push({
+      name: real,
+      version,
+      ...(aliased && { alias: installed }),
+      ...(unpublished && { unpublished })
+    })
+  }
+  return packages
+}
+
+/**
+ * Parses a Yarn Classic (v1) lockfile and returns a list of packages.
  * @param {string} content The raw string content of the yarn.lock file.
  * @returns {Package[]} Array of parsed packages with name and version.
  * @throws {Error} If a line is neither an entry header, an entry field nor a comment.
@@ -82,19 +107,7 @@ export function parseYarnClassicLockfile(content: string): Package[] {
     }
 
     const version = VERSION.exec(line)?.[1]
-    if (typeof version === 'undefined') continue
-    for (const { installed, real, unpublished } of names) {
-      const dedupKey = `${real}@${version}`
-      if (seen.has(dedupKey)) continue
-      seen.add(dedupKey)
-      const aliased = !names.some(other => other.installed === real)
-      result.push({
-        name: real,
-        version,
-        ...(aliased && { alias: installed }),
-        ...(unpublished && { unpublished })
-      })
-    }
+    if (typeof version !== 'undefined') result.push(...entryPackages(names, version, seen))
   }
 
   return result
@@ -126,27 +139,6 @@ function classicNodes(content: string): Map<string, LockNode> {
   }
 
   return nodes
-}
-
-/**
- * Reads a manifest the filter cannot do without.
- *
- * A member's used to be skipped without a word: its production dependencies
- * stopped being roots, so what only they need looked dev-only and `--no-dev`
- * removed it. The root's read as `{}`: the CLI checks it before the registry
- * pass, but this reads it again afterwards, and one removed in between made no
- * package dev-only, passing the whole lockfile off as production.
- * @param {string} dir Directory holding the package.json.
- * @returns {PackageDeps} The parsed manifest.
- * @throws {Error} If the package.json is missing, cannot be read or parsed, or is null.
- */
-function requiredManifest(dir: string): PackageDeps {
-  const { deps, error } = readProjectManifest(dir)
-  if (deps === null) {
-    const reason = error === null ? '' : `: ${error}`
-    throw new Error(`--no-dev needs a readable package.json in ${dir}${reason}`)
-  }
-  return deps
 }
 
 /**

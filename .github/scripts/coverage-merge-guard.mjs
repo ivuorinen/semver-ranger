@@ -7,12 +7,12 @@
  * exactly, so `npm run cov` reported 100% branches while the `?? pkg.version`
  * fallback in src/analyzer/intersect.ts had never run.
  *
- * Runs coverage without test/cli.test.ts and then in full, both as lcov. A line
- * where the partial run reports a never-taken branch must have at least as many
- * branch entries in the full run: the full run executes a superset of the code,
- * so V8 reports no fewer ranges per line, and only a merge drop lowers the count.
- * Checking presence alone missed a dropped branch that shared its line with a
- * surviving one, such as one arm of `a ?? b`.
+ * Runs coverage without the CLI tests in test/cli/ and then in full, both as
+ * lcov. A line where the partial run reports a never-taken branch must have at
+ * least as many branch entries in the full run: the full run executes a superset
+ * of the code, so V8 reports no fewer ranges per line, and only a merge drop
+ * lowers the count. Checking presence alone missed a dropped branch that shared
+ * its line with a surviving one, such as one arm of `a ?? b`.
  *
  * The check cannot tell a dropped branch the CLI runs from one nothing runs, so
  * a branch reached only through the CLI fails it too: cover it in a unit test.
@@ -22,7 +22,7 @@ import { globSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const CLI_TESTS = 'test/cli.test.ts'
+const CLI_TESTS = 'test/cli/'
 const out = mkdtempSync(join(tmpdir(), 'coverage-merge-guard-'))
 
 /**
@@ -76,7 +76,7 @@ try {
   const files = globSync('test/**/*.test.ts')
   const partial = branches(
     'partial',
-    files.filter(file => file !== CLI_TESTS)
+    files.filter(file => !file.startsWith(CLI_TESTS))
   )
   const full = branches('full', files)
   const hidden = [...partial.zero].filter(

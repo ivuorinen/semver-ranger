@@ -233,6 +233,36 @@ function distinctByRange(entries: RangeEntry[]): RangeEntry[] {
 }
 
 /**
+ * Finds the greedy run whose agreeing set is largest.
+ *
+ * The first pass is seeded with the lowest minimum version, and a seed is
+ * accepted by construction — so it can never be reported as a conflict. That
+ * blames whichever entries disagree with the seed even when the seed is the sole
+ * outlier.
+ *
+ * Every distinct range is tried as a seed and the largest agreeing set wins.
+ * Seeding only from the conflicts of the first pass is not enough: with one low
+ * outlier, eight mid entries and nine high ones, the first pass conflicts are the
+ * mid and high groups, and stopping early at a fixed number of candidates can
+ * miss the high group entirely and report the nine agreeing entries as the
+ * conflict. Ties keep the earliest candidate, so the result stays independent of
+ * input order.
+ * @param {RangeEntry} first The entry with the lowest minimum version.
+ * @param {RangeEntry[]} sorted Every valid entry, by minimum version ascending.
+ * @returns {GreedyRun} The first pass when it has no conflicts, else the widest run.
+ */
+function widestRun(first: RangeEntry, sorted: RangeEntry[]): GreedyRun {
+  let best = greedyFrom(first, sorted)
+  if (best.conflicts.length === 0) return best
+  for (const seed of distinctByRange(sorted)) {
+    if (seed === first) continue
+    const run = greedyFrom(seed, sorted)
+    if (run.accepted.length > best.accepted.length) best = run
+  }
+  return best
+}
+
+/**
  * Computes the semver intersection of multiple range entries.
  * Returns null intersection with conflicts if ranges are disjoint, and reports
  * separately any entries whose range string is not valid semver.
@@ -269,29 +299,7 @@ export function computeIntersection(ranges: RangeEntry[]): IntersectionResult {
     return { intersection: null, conflicts: [], invalid }
   }
 
-  let best = greedyFrom(first, sorted)
-
-  if (best.conflicts.length > 0) {
-    // The first pass is seeded with the lowest minimum version, and a seed is
-    // accepted by construction — so it can never be reported as a conflict.
-    // That blames whichever entries disagree with the seed even when the seed
-    // is the sole outlier.
-    //
-    // Every distinct range is tried as a seed and the largest agreeing set
-    // wins. Seeding only from the conflicts of the first pass is not enough:
-    // with one low outlier, eight mid entries and nine high ones, the first
-    // pass conflicts are the mid and high groups, and stopping early at a
-    // fixed number of candidates can miss the high group entirely and report
-    // the nine agreeing entries as the conflict. Ties keep the earliest
-    // candidate, so the result stays independent of input order.
-    for (const seed of distinctByRange(sorted)) {
-      if (seed === first) continue
-      const run = greedyFrom(seed, sorted)
-      if (run.accepted.length > best.accepted.length) {
-        best = run
-      }
-    }
-  }
+  const best = widestRun(first, sorted)
 
   // The seed is accepted unchecked, so when every range is unsatisfiable the
   // winning seed would escape blame, or be reported as the safe range if alone.

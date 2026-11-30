@@ -1,0 +1,9 @@
+---
+# Codacy runs ESLint 8 without node_modules, so every dependency type is
+# unresolved and its type-aware rules report each semver and yaml call as unsafe.
+# The project's own ESLint, run in CI with types installed, covers these files.
+engines:
+  eslint-8:
+    exclude_paths:
+      - 'src/**'
+      - 'test/**'

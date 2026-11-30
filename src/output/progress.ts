@@ -49,8 +49,12 @@ function startSpinner(initialText: string, succeedText: string, failText: string
   }
 
   return {
-    succeed: (finalText = succeedText) => finish('green', '✔', finalText),
-    fail: (finalText = failText) => finish('red', '✖', finalText),
+    succeed(finalText = succeedText) {
+      finish('green', '✔', finalText)
+    },
+    fail(finalText = failText) {
+      finish('red', '✖', finalText)
+    },
     update(nextText: string) {
       text = nextText
     }

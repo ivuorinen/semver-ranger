@@ -108,8 +108,8 @@ function stripPeerSuffix(key: string): string {
 }
 
 /**
- * Reads which package a lockfile key installs, and that package's metadata.
- * Handles both v6 format (/pkg@1.0.0) and v9 format (pkg@1.0.0).
+ * Names the package a key installs. Handles both v6 format (/pkg@1.0.0) and v9
+ * format (pkg@1.0.0).
  *
  * v6 keys a git, tarball or directory package by its source (`file:../dep`,
  * `github.com/me/dep/abc123`) and writes its name and version into the entry.
@@ -121,6 +121,30 @@ function stripPeerSuffix(key: string): string {
  * the real one in the entry. The URL was shown as the version, and node_modules
  * could never match it. `unpublished` still follows the key: decided from the
  * entry's `7.0.0`, a git package would be looked up on the public registry.
+ * @param {string} stripped The key without its peer-resolution suffix.
+ * @param {PnpmPackageEntry} meta The key's entry in the `packages` block.
+ * @returns {Omit<LockPackage, 'meta' | 'described'> | null} The package, or null
+ * for a key naming none.
+ */
+function identify(
+  stripped: string,
+  meta: PnpmPackageEntry
+): Omit<LockPackage, 'meta' | 'described'> | null {
+  if (typeof meta.name === 'string') {
+    return { name: meta.name, version: meta.version ?? stripped, unpublished: true }
+  }
+  const match = V6_KEY.exec(stripped) ?? V9_KEY.exec(stripped)
+  if (match === null) return null
+  const [, name = '', keyVersion = ''] = match
+  return {
+    name,
+    version: meta.version ?? keyVersion,
+    unpublished: !REGISTRY_VERSION.test(keyVersion)
+  }
+}
+
+/**
+ * Reads which package a lockfile key installs, and that package's metadata.
  *
  * Both readers go through here, so the walk's `name@version` matches the list.
  * v9 snapshot keys carry a peer-resolution suffix while the packages block never
@@ -132,16 +156,10 @@ function stripPeerSuffix(key: string): string {
 function readPackage(key: string, metaBlock: PnpmLock['packages'] = {}): LockPackage | null {
   const stripped = stripPeerSuffix(key)
   const meta = metaBlock[stripped] ?? metaBlock[key] ?? {}
+  const identity = identify(stripped, meta)
+  if (identity === null) return null
   const described = Object.hasOwn(metaBlock, stripped) || Object.hasOwn(metaBlock, key)
-  if (typeof meta.name === 'string') {
-    const version = meta.version ?? stripped
-    return { name: meta.name, version, meta, unpublished: true, described }
-  }
-  const match = V6_KEY.exec(stripped) ?? V9_KEY.exec(stripped)
-  if (match === null) return null
-  const [, name = '', keyVersion = ''] = match
-  const version = meta.version ?? keyVersion
-  return { name, version, meta, unpublished: !REGISTRY_VERSION.test(keyVersion), described }
+  return { ...identity, meta, described }
 }
 
 /**

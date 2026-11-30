@@ -47,11 +47,11 @@ syntax and large files. CI does not run these hooks, so install them with
 
 ## Tests
 
-Tests use Node's built-in runner and live in `test/`, mirroring `src/`.
-`test/cli.test.ts` covers flags, exit codes and warnings by running the CLI in a
-child process, and `test/hooks.test.ts` runs the `.claude/hooks` guards the same
-way; coverage does not reach the hooks, which live outside `src/`. A bug fix
-needs a test that fails without it.
+Tests use Node's built-in runner and live in `test/`, mirroring `src/`. The
+tests in `test/cli/` cover flags, exit codes and warnings by running the CLI in
+a child process, and `test/hooks.test.ts` runs the `.claude/hooks` guards the
+same way; coverage does not reach the hooks, which live outside `src/`. A bug
+fix needs a test that fails without it.
 
 `npm run cov` runs the tests and fails below 100% of lines, branches and
 functions in `src/`, counting files no test loads and the CLI child processes.
@@ -63,8 +63,8 @@ that cannot run instead of excluding it. It needs the Node.js version in
 Node's coverage merge can drop a branch no test takes once a CLI test's child
 process runs the block around it, so CI also runs
 `node .github/scripts/coverage-merge-guard.mjs`. It fails when a branch that the
-run without `test/cli.test.ts` reports as never taken has no entry in the full
-run. Cover such a branch in a unit test, even when the CLI tests reach it.
+run without the `test/cli/` tests reports as never taken has no entry in the
+full run. Cover such a branch in a unit test, even when the CLI tests reach it.
 
 ## Commit messages
 

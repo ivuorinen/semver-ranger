@@ -278,7 +278,7 @@ async function fetchDocument(
     if (!res.ok) return fail(`HTTP ${res.status}`)
     const data: unknown = await res.json()
     if (!isRecord(data)) return fail('malformed response')
-    return data as RegistryManifest
+    return data
   } catch (err: unknown) {
     const reason = thrownReason(err)
     if (reason === 'timeout') tally.timedOut++

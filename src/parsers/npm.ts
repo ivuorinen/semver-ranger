@@ -2,18 +2,21 @@ import type { Package } from '../types.ts'
 import type { InstallSets } from './reach.ts'
 
 const NODE_MODULES = 'node_modules/'
+// The patterns below spell an optional scope as an alternative (`@s/x|x`), never as
+// `(?:@s\/)?x`: a quantified group around a quantifier reads as backtracking-prone.
 // A v1 alias keeps its real package in the version field: "npm:string-width@4.2.3".
-const V1_ALIAS = /^npm:((?:@[^/]+\/)?[^@]+)@(.+)$/u
+const V1_ALIAS = /^npm:(@[^/]+\/[^@]+|[^@]+)@(.+)$/u
 // A v1 entry outside a registry has its source in the version field instead of a version.
 const REGISTRY_VERSION = /^\d/u
 // A registry tarball is `<name>/-/<file>.tgz`, with the scope repeated before the
 // file on GitLab. A GitLab archive also has `/-/`, but more segments after it.
 // GitHub Packages is the one common registry with neither.
 const REGISTRY_TARBALL =
-  /^https?:\/\/(?:.*\/-\/(?:@[^/]+\/)?[^/]+\.tgz|npm\.pkg\.github\.com\/download\/)/u
+  /^https?:\/\/(?:.*\/-\/(?:@[^/]+\/[^/]+|[^/]+)\.tgz|npm\.pkg\.github\.com\/download\/)/u
 // How npm names a folder with no recorded name: its last segment, plus any scope above it.
-// The prefix ends at a `/`, so a scope is only ever a whole segment.
-const FOLDER_NAME = /^(?:.*?\/)??((?:@[^/]+\/)?[^/]+)$/u
+// This matches the shortest prefix ending at a `/` before such a name, so a scope is
+// only ever a whole segment; a key with no name after its last `/` matches nothing.
+const FOLDER_PREFIX = /^.*?(?:^|\/)(?=@[^/]+\/[^/]+$|[^/]+$)/u
 
 interface NpmLockV1Entry {
   version: string
@@ -70,7 +73,7 @@ function v2Package(key: string, entry: NpmLockV2Entry, version: string): Package
     hasMetadata: true
   }
   if (!key.includes(NODE_MODULES)) {
-    return { name: entry.name ?? key.replace(FOLDER_NAME, '$1'), unpublished: true, ...metadata }
+    return { name: entry.name ?? key.replace(FOLDER_PREFIX, ''), unpublished: true, ...metadata }
   }
   const installed = installName(key)
   const name = entry.name ?? installed
@@ -144,7 +147,7 @@ function readLock(content: string): NpmLock {
   if (typeof lock !== 'object' || lock === null || Array.isArray(lock)) {
     throw new Error('unrecognised package-lock.json: expected an object')
   }
-  return lock as NpmLock
+  return lock
 }
 
 /**
