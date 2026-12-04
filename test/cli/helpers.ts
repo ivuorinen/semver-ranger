@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import type { Failure } from '../../src/registry/client.ts'
+import type { AnalysisTarget } from '../../src/types.ts'
 
 export const CLI = join(dirname(fileURLToPath(import.meta.url)), '../../src/cli.ts')
 export const USERCONFIG_ENV = 'npm_config_userconfig'
@@ -60,10 +62,9 @@ export function cachedLatest(manifests: Record<string, object>): string {
 }
 
 export interface JsonReport {
-  targets: { name: string; source: string; intersection: string | null }[]
-  unresolved: { name: string; version: string; reason: string }[]
-  skipped: number
-  latestUncached: number
+  targets: AnalysisTarget[]
+  unresolved: Failure[]
+  registry: { mode: 'online'; skipped: number } | { mode: 'offline'; latestUncached: number }
 }
 
 /**

@@ -134,4 +134,21 @@ describe('resolveLocal manifest validation', () => {
       assert.deepStrictEqual(resolveLocal([pkg], dir), [pkg])
     })
   }
+
+  // Regression: a scalar constraint field was copied in as-is, typed as a map.
+  // Indexed by a --check target such as `length`, `"x"` yielded 1, reported as
+  // the unparseable range "not a string: 1".
+  for (const field of ['engines', 'peerDependencies'] as const) {
+    it(`keeps the lockfile's ${field} when the installed one is not an object`, () => {
+      const dir = join(tmpBase, `scalar-${field}`)
+      mkdirSync(join(dir, 'node_modules', 'old'), { recursive: true })
+      writeFileSync(
+        join(dir, 'node_modules', 'old', 'package.json'),
+        JSON.stringify({ version: '1.0.0', [field]: 'x' })
+      )
+      const recorded = { other: '^2' }
+      const [pkg] = resolveLocal([{ name: 'old', version: '1.0.0', [field]: recorded }], dir)
+      assert.deepStrictEqual(pkg[field], recorded)
+    })
+  }
 })

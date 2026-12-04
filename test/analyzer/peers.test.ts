@@ -3,12 +3,12 @@ import { describe, it } from 'node:test'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { detectPeerTargets, analyzePeers } from '../../src/analyzer/peers.ts'
-import { readProjectManifest } from '../../src/parsers/detect.ts'
+import { requiredManifest } from '../../src/parsers/detect.ts'
 import type { Package } from '../../src/types.ts'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 const fixturesDir = join(currentDir, '../fixtures')
-const manifest = readProjectManifest(fixturesDir).deps
+const manifest = requiredManifest(fixturesDir)
 
 describe('detectPeerTargets', () => {
   it('detects typescript from project package.json', () => {
@@ -54,10 +54,10 @@ describe('analyzePeers', () => {
     const targets = analyzePeers(packages, ['react'])
     const reactTarget = targets.find(t => t.name === 'react')
     assert.ok(reactTarget)
-    assert.strictEqual(reactTarget.ranges.length, 2)
+    assert.strictEqual(reactTarget.installed.ranges.length, 2)
   })
 
-  it('populates latestRanges from the latest peerDependencies', () => {
+  it('populates the latest ranges from the latest peerDependencies', () => {
     const packages: Package[] = [
       {
         name: 'some-lib',
@@ -69,9 +69,9 @@ describe('analyzePeers', () => {
     const targets = analyzePeers(packages, ['react'])
     assert.strictEqual(targets.length, 1)
     const reactTarget = targets[0]
-    assert.strictEqual(reactTarget.latestRanges.length, 1)
-    assert.strictEqual(reactTarget.latestRanges[0].range, '>=18')
-    assert.strictEqual(reactTarget.latestRanges[0].version, '2.0.0')
+    assert.strictEqual(reactTarget.latest.ranges.length, 1)
+    assert.strictEqual(reactTarget.latest.ranges[0].range, '>=18')
+    assert.strictEqual(reactTarget.latest.ranges[0].version, '2.0.0')
   })
 
   it('returns empty when no packages declare peer', () => {
@@ -99,7 +99,9 @@ describe('analyzePeers', () => {
       { name: 'a', version: '1.0.0', peerDependencies: { constructor: '^1.2.0' } }
     ]
     const [target] = analyzePeers(packages, ['constructor'])
-    assert.deepStrictEqual(target?.ranges, [{ package: 'a', version: '1.0.0', range: '^1.2.0' }])
+    assert.deepStrictEqual(target?.installed.ranges, [
+      { package: 'a', version: '1.0.0', range: '^1.2.0' }
+    ])
   })
 
   it('skips wildcard peer dependency ranges', () => {

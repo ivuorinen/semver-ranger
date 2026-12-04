@@ -9,8 +9,8 @@ describe('computeIntersection', () => {
       { package: 'a', version: '1.0.0', range: '>=14.0.0' },
       { package: 'b', version: '2.0.0', range: '>=18.0.0' }
     ])
-    assert.strictEqual(result.intersection, '>=18.0.0')
-    assert.strictEqual(result.conflicts.length, 0)
+    assert.deepStrictEqual(result.verdict, { kind: 'range', range: '>=18.0.0' })
+    assert.notStrictEqual(result.verdict.kind, 'conflict')
   })
 
   it('returns null with conflicts for disjoint ranges', () => {
@@ -18,9 +18,9 @@ describe('computeIntersection', () => {
       { package: 'a', version: '1.0.0', range: '>=14.0.0 <18.0.0' },
       { package: 'b', version: '2.0.0', range: '>=18.0.0' }
     ])
-    assert.strictEqual(result.intersection, null)
+    assert.ok(result.verdict.kind === 'conflict')
     assert.deepStrictEqual(
-      result.conflicts.map(c => c.package),
+      result.verdict.conflicts.map(c => c.package),
       ['b']
     )
   })
@@ -30,13 +30,13 @@ describe('computeIntersection', () => {
       { package: 'a', version: '1.0.0', range: '*' },
       { package: 'b', version: '2.0.0', range: '>=18.0.0' }
     ])
-    assert.strictEqual(result.intersection, '>=18.0.0')
+    assert.deepStrictEqual(result.verdict, { kind: 'range', range: '>=18.0.0' })
   })
 
   it('returns null for empty input', () => {
     const result = computeIntersection([])
-    assert.strictEqual(result.intersection, null)
-    assert.deepStrictEqual(result.conflicts, [])
+    assert.deepStrictEqual(result.verdict, { kind: 'none' })
+    assert.notStrictEqual(result.verdict.kind, 'conflict')
   })
 
   it('keeps a comparator it has no rule for merging', () => {
@@ -44,7 +44,7 @@ describe('computeIntersection', () => {
       { package: 'a', version: '1.0.0', range: '>1.0.0' },
       { package: 'b', version: '2.0.0', range: '>=2.0.0' }
     ])
-    assert.strictEqual(result.intersection, '>=2.0.0 >1.0.0')
+    assert.deepStrictEqual(result.verdict, { kind: 'range', range: '>=2.0.0 >1.0.0' })
   })
 
   // <0.0.0-0 is an empty range: nothing satisfies it, so it is always the culprit.
@@ -56,9 +56,9 @@ describe('computeIntersection', () => {
       [fine, impossible]
     ]) {
       const result = computeIntersection(order)
-      assert.strictEqual(result.intersection, null)
+      assert.ok(result.verdict.kind === 'conflict')
       assert.deepStrictEqual(
-        result.conflicts.map(c => c.package),
+        result.verdict.conflicts.map(c => c.package),
         ['a']
       )
     }
@@ -69,14 +69,14 @@ describe('computeIntersection', () => {
       { package: 'a', version: '1.0.0', range: '<0.0.0-0' },
       { package: 'b', version: '2.0.0', range: '<0.0.0-0' }
     ])
-    assert.strictEqual(result.intersection, null)
-    assert.deepStrictEqual(result.conflicts.map(c => c.package).toSorted(), ['a', 'b'])
+    assert.ok(result.verdict.kind === 'conflict')
+    assert.deepStrictEqual(result.verdict.conflicts.map(c => c.package).toSorted(), ['a', 'b'])
   })
 
   it('reports any-version ranges not written as * as unconstrained', () => {
     for (const range of ['x', '']) {
       const result = computeIntersection([{ package: 'a', version: '1.0.0', range }])
-      assert.strictEqual(result.intersection, '*')
+      assert.deepStrictEqual(result.verdict, { kind: 'range', range: '*' })
       assert.deepStrictEqual(result.invalid, [])
     }
   })
@@ -91,9 +91,9 @@ describe('computeIntersection', () => {
     const orderCAB = computeIntersection([rangeC, rangeA, rangeB])
 
     for (const result of [orderABC, orderBAC, orderCAB]) {
-      assert.strictEqual(result.intersection, null)
+      assert.ok(result.verdict.kind === 'conflict')
       assert.deepStrictEqual(
-        result.conflicts.map(c => c.package),
+        result.verdict.conflicts.map(c => c.package),
         ['b']
       )
     }
@@ -109,9 +109,8 @@ describe('computeIntersection', () => {
       version: '1.0.0',
       range: '>=2.5 <6'
     }))
-    const blamed = (entries: typeof rest) =>
-      computeIntersection(entries).conflicts.map(c => c.package)
-    assert.deepStrictEqual(blamed([one, two, ...rest]), blamed([two, one, ...rest]))
+    const verdict = (entries: typeof rest) => computeIntersection(entries).verdict
+    assert.deepStrictEqual(verdict([one, two, ...rest]), verdict([two, one, ...rest]))
   })
 })
 
@@ -150,14 +149,14 @@ describe('computeIntersection semantics', () => {
       version: '1.0.0',
       range
     }))
-    const { intersection } = computeIntersection(entries)
+    const { verdict } = computeIntersection(entries)
     for (const v of SAMPLE) {
       const truth = inputRanges.every(r => semver.satisfies(v, r))
-      const reported = intersection !== null && semver.satisfies(v, intersection)
+      const reported = verdict.kind === 'range' && semver.satisfies(v, verdict.range)
       assert.strictEqual(
         reported,
         truth,
-        `${v} against ${JSON.stringify(inputRanges)} -> ${JSON.stringify(intersection)}`
+        `${v} against ${JSON.stringify(inputRanges)} -> ${JSON.stringify(verdict)}`
       )
     }
   }
@@ -184,12 +183,13 @@ describe('computeIntersection semantics', () => {
     /**
      * Intersects ranges.
      * @param {string[]} inputRanges Range strings to intersect.
-     * @returns {string | null} The intersection.
+     * @returns {string | null} The intersection, or null when the verdict is not a range.
      */
     function intersect(inputRanges: string[]): string | null {
-      return computeIntersection(
+      const { verdict } = computeIntersection(
         inputRanges.map((range, i) => ({ package: `p${String(i)}`, version: '1.0.0', range }))
-      ).intersection
+      )
+      return verdict.kind === 'range' ? verdict.range : null
     }
 
     // Regression: the merged range admitted 2.0.0-beta, which >=1.0.0 rejects.
@@ -239,40 +239,40 @@ describe('computeIntersection semantics', () => {
   })
 
   it('leaves a range without bounds unchanged when intersecting a prerelease', () => {
-    assert.strictEqual(
+    assert.deepStrictEqual(
       computeIntersection([
         { package: 'a', version: '1.0.0', range: '>=1.0.0 || >=0.0.0' },
         { package: 'b', version: '1.0.0', range: '^2.0.0-alpha' }
-      ]).intersection,
-      '>=2.0.0 <3.0.0-0'
+      ]).verdict,
+      { kind: 'range', range: '>=2.0.0 <3.0.0-0' }
     )
   })
 
   it('collapses subsumed comparators to the tightest bound', () => {
     assertExact(['>=18', '>=18.2.0'])
-    const { intersection } = computeIntersection([
+    const { verdict } = computeIntersection([
       { package: 'a', version: '1.0.0', range: '>=18' },
       { package: 'b', version: '1.0.0', range: '>=18.2.0' }
     ])
-    assert.strictEqual(intersection, '>=18.2.0')
+    assert.deepStrictEqual(verdict, { kind: 'range', range: '>=18.2.0' })
   })
 
   it('reports disjoint OR-ranges as a conflict rather than a bogus range', () => {
-    const { intersection, conflicts } = computeIntersection([
+    const { verdict } = computeIntersection([
       { package: 'a', version: '1.0.0', range: '^14 || ^16' },
       { package: 'b', version: '1.0.0', range: '^18 || ^20' }
     ])
-    assert.strictEqual(intersection, null)
-    assert.strictEqual(conflicts.length, 1)
+    assert.ok(verdict.kind === 'conflict')
+    assert.strictEqual(verdict.conflicts.length, 1)
   })
 
   it('never emits an unsatisfiable OR-group', () => {
-    const { intersection } = computeIntersection([
+    const { verdict } = computeIntersection([
       { package: 'a', version: '1.0.0', range: '^14 || ^16 || ^18' },
       { package: 'b', version: '1.0.0', range: '^16 || ^18 || ^20' }
     ])
-    assert.ok(intersection !== null)
-    for (const group of intersection.split('||')) {
+    assert.ok(verdict.kind === 'range')
+    for (const group of verdict.range.split('||')) {
       assert.notStrictEqual(
         semver.minVersion(group.trim()),
         null,
@@ -290,10 +290,10 @@ describe('computeIntersection semantics', () => {
       { package: 'react-dom', version: '19.1.0', range: '^19.1.0' },
       { package: 'some-legacy-lib', version: '3.0.0', range: '^16.0.0 || ^17.0.0' }
     ]
-    const { intersection, conflicts } = computeIntersection(entries)
-    assert.strictEqual(intersection, null)
+    const { verdict } = computeIntersection(entries)
+    assert.ok(verdict.kind === 'conflict')
     assert.deepStrictEqual(
-      conflicts.map(c => c.package),
+      verdict.conflicts.map(c => c.package),
       ['some-legacy-lib']
     )
   })
@@ -316,10 +316,11 @@ describe('computeIntersection semantics', () => {
         range: '>=10.0.0 <11.0.0'
       }))
     ]
-    const { intersection, conflicts } = computeIntersection(entries)
-    assert.strictEqual(intersection, null)
+    const { verdict } = computeIntersection(entries)
+    assert.ok(verdict.kind === 'conflict')
     // The nine "high" entries agree with each other, so they are the group to
     // keep; everything else is the outlier set.
+    const { conflicts } = verdict
     assert.strictEqual(conflicts.length, 9)
     assert.ok(
       conflicts.every(c => c.package.startsWith('low-') || c.package.startsWith('mid-')),
@@ -339,23 +340,19 @@ describe('computeIntersection semantics', () => {
       [1, 2, 0],
       [0, 2, 1]
     ]
-    const results = orders.map(o =>
-      computeIntersection(o.map(i => entries[i]))
-        .conflicts.map(x => x.package)
-        .sort()
-        .join(',')
-    )
+    const verdicts = orders.map(o => computeIntersection(o.map(i => entries[i])).verdict)
+    const results = verdicts.map(verdict => JSON.stringify(verdict))
     assert.strictEqual(new Set(results).size, 1, `order-dependent: ${results.join(' | ')}`)
-    assert.strictEqual(results[0], 'c')
+    assert.deepStrictEqual(verdicts[0], { kind: 'conflict', conflicts: [entries[2]] })
   })
 
   it('separates unparseable ranges from genuine conflicts', () => {
-    const { intersection, conflicts, invalid } = computeIntersection([
+    const { verdict, invalid } = computeIntersection([
       { package: 'a', version: '1.0.0', range: 'current' },
       { package: 'b', version: '1.0.0', range: 'please-use-yarn' }
     ])
-    assert.strictEqual(intersection, null)
-    assert.strictEqual(conflicts.length, 0)
+    assert.deepStrictEqual(verdict, { kind: 'none' })
+    assert.notStrictEqual(verdict.kind, 'conflict')
     assert.deepStrictEqual(
       invalid.map(e => e.package),
       ['a', 'b']
@@ -363,11 +360,11 @@ describe('computeIntersection semantics', () => {
   })
 
   it('intersects the valid ranges and still reports the invalid ones', () => {
-    const { intersection, invalid } = computeIntersection([
+    const { verdict, invalid } = computeIntersection([
       { package: 'a', version: '1.0.0', range: '>=18' },
       { package: 'b', version: '1.0.0', range: 'garbage' }
     ])
-    assert.strictEqual(intersection, '>=18.0.0')
+    assert.deepStrictEqual(verdict, { kind: 'range', range: '>=18.0.0' })
     assert.deepStrictEqual(
       invalid.map(e => e.package),
       ['b']
@@ -379,53 +376,55 @@ describe('computeIntersection bounds and growth', () => {
   const entry = (range: string, name = 'a') => ({ package: name, version: '1.0.0', range })
 
   it('keeps the lowest upper bound', () => {
-    const { intersection } = computeIntersection([entry('<3.0.0', 'a'), entry('<2.0.0', 'b')])
-    assert.strictEqual(intersection, '<2.0.0')
+    const { verdict } = computeIntersection([entry('<3.0.0', 'a'), entry('<2.0.0', 'b')])
+    assert.deepStrictEqual(verdict, { kind: 'range', range: '<2.0.0' })
   })
 
   it('keeps the highest lower bound', () => {
-    const { intersection } = computeIntersection([entry('>=1.0.0', 'a'), entry('>=2.0.0', 'b')])
-    assert.strictEqual(intersection, '>=2.0.0')
+    const { verdict } = computeIntersection([entry('>=1.0.0', 'a'), entry('>=2.0.0', 'b')])
+    assert.deepStrictEqual(verdict, { kind: 'range', range: '>=2.0.0' })
   })
 
   it('reports a lone unsatisfiable range as a conflict', () => {
     const result = computeIntersection([entry('>=18 <16')])
-    assert.strictEqual(result.intersection, null)
-    assert.strictEqual(result.conflicts.length, 1)
+    assert.ok(result.verdict.kind === 'conflict')
+    assert.strictEqual(result.verdict.conflicts.length, 1)
   })
 
   // Regression: semver.minVersion never tries a prerelease that an upper bound
   // opens, so a group only 1.0.1-alpha and the like satisfy was dropped as empty.
   it('keeps a group that only prereleases satisfy', () => {
-    const { intersection } = computeIntersection([entry('>1.0.0 <1.0.1-beta || >=2.0.0')])
+    const { verdict } = computeIntersection([entry('>1.0.0 <1.0.1-beta || >=2.0.0')])
     assert.ok(
-      intersection !== null && semver.satisfies('1.0.1-alpha', intersection),
-      String(intersection)
+      verdict.kind === 'range' && semver.satisfies('1.0.1-alpha', verdict.range),
+      JSON.stringify(verdict)
     )
   })
 
   it('does not report a lone prerelease-only range as a conflict', () => {
     const result = computeIntersection([entry('>1.0.0 <1.0.1-beta')])
-    assert.deepStrictEqual(result.conflicts, [])
-    assert.ok(result.intersection !== null && semver.satisfies('1.0.1-alpha', result.intersection))
+    assert.notStrictEqual(result.verdict.kind, 'conflict')
+    assert.ok(
+      result.verdict.kind === 'range' && semver.satisfies('1.0.1-alpha', result.verdict.range)
+    )
   })
 
   // Both sides must open 1.0.1 to prereleases: `>=1.0.0` would rightly close it.
   it('keeps a prerelease-only group through an intersection', () => {
-    const { intersection } = computeIntersection([
+    const { verdict } = computeIntersection([
       entry('>1.0.0 <1.0.1-beta || >=2.0.0', 'a'),
       entry('<1.0.1-rc || >=2.0.0', 'b')
     ])
     assert.ok(
-      intersection !== null && semver.satisfies('1.0.1-alpha', intersection),
-      String(intersection)
+      verdict.kind === 'range' && semver.satisfies('1.0.1-alpha', verdict.range),
+      JSON.stringify(verdict)
     )
   })
 
   it('still rejects a group whose opened prereleases lie below its lower bound', () => {
     const result = computeIntersection([entry('>=1.0.1 <1.0.1-beta')])
-    assert.strictEqual(result.intersection, null)
-    assert.strictEqual(result.conflicts.length, 1)
+    assert.ok(result.verdict.kind === 'conflict')
+    assert.strictEqual(result.verdict.conflicts.length, 1)
   })
 
   // Regression: ties were broken with localeCompare, whose order follows the
@@ -439,17 +438,21 @@ describe('computeIntersection bounds and growth', () => {
       entry('<1.0.0-alpha', 'lower'),
       entry('<1.0.0-Alpha', 'upper')
     ])
-    assert.deepStrictEqual(
-      result.conflicts.map(conflict => conflict.package),
-      ['upper', 'lower']
-    )
+    assert.deepStrictEqual(result.verdict, {
+      kind: 'conflict',
+      conflicts: [entry('<1.0.0-Alpha', 'upper'), entry('<1.0.0-alpha', 'lower')]
+    })
   })
 
   // Regression: semver.minVersion tests only the lowest OR-group's candidate, so a
   // dead lowest group made a lone, satisfiable seed look unsatisfiable.
   it('reports a lone range with one dead OR-group by its live groups', () => {
     const result = computeIntersection([entry('>=20.0.0 <18.0.0 || >=22.0.0')])
-    assert.deepStrictEqual(result, { intersection: '>=22.0.0', conflicts: [], invalid: [] })
+    assert.deepStrictEqual(result, {
+      ranges: [entry('>=20.0.0 <18.0.0 || >=22.0.0')],
+      verdict: { kind: 'range', range: '>=22.0.0' },
+      invalid: []
+    })
   })
 
   it('gives every entry with the same range, however spelled, the same verdict', () => {
@@ -462,17 +465,24 @@ describe('computeIntersection bounds and growth', () => {
       entry('>= 20.0.0', 'hi2'),
       entry('>=20', 'hi3')
     ])
-    assert.strictEqual(result.intersection, null)
-    assert.deepStrictEqual(result.conflicts.map(c => c.package).sort(), ['low1', 'low2', 'mid'])
+    assert.ok(result.verdict.kind === 'conflict')
+    assert.deepStrictEqual(result.verdict.conflicts.map(c => c.package).sort(), [
+      'low1',
+      'low2',
+      'mid'
+    ])
   })
 
   it('treats a wildcard as no constraint', () => {
-    assert.strictEqual(computeIntersection([entry('*')]).intersection, null)
+    assert.strictEqual(computeIntersection([entry('*')]).verdict.kind, 'none')
   })
 
   // Regression: overlapping groups all survived, doubling the range per package.
   it('does not grow with repeated overlapping OR-groups', { timeout: 5000 }, () => {
     const entries = Array.from({ length: 40 }, (_, i) => entry('>=4 || >=6', `p${i}`))
-    assert.strictEqual(computeIntersection(entries).intersection, '>=4.0.0 || >=6.0.0')
+    assert.deepStrictEqual(computeIntersection(entries).verdict, {
+      kind: 'range',
+      range: '>=4.0.0 || >=6.0.0'
+    })
   })
 })

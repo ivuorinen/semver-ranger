@@ -287,7 +287,7 @@ describe('.npmrc registries', () => {
     // Root reads a mode 000 file anyway, and Windows has no getuid or mode bits.
     { skip: (process.getuid?.() ?? 0) === 0 && 'needs a non-root POSIX user' },
     async () => {
-      const { resolveRegistry } = await import('../../src/registry/client.ts')
+      const { resolveOnline } = await import('../../src/registry/client.ts')
       const dir = join(root, 'unreadable')
       mkdirSync(dir)
       const npmrc = join(dir, '.npmrc')
@@ -301,8 +301,7 @@ describe('.npmrc registries', () => {
       }) as unknown as typeof fetch
       try {
         await assert.rejects(
-          resolveRegistry([{ name: '@corp/secret-tool', version: '1.0.0' }], {
-            offline: false,
+          resolveOnline([{ name: '@corp/secret-tool', version: '1.0.0' }], {
             projectDir: dir
           }),
           { message: `cannot read ${npmrc}: EACCES: permission denied, open '${npmrc}'` }
@@ -315,7 +314,7 @@ describe('.npmrc registries', () => {
   )
 
   it('does not serve one registry the cached answer of another', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     const { setVersionData, flushCache } = await import('../../src/cache/index.ts')
     const name = `@prefixed/pkg-${Date.now()}`
     setVersionData(`${name}@1.0.0`, { engines: { node: '>=1' } })
@@ -331,8 +330,7 @@ describe('.npmrc registries', () => {
       return { ok: true, json: async () => ({ version: '1.0.0', engines: { node: '>=2' } }) }
     }) as unknown as typeof fetch
     try {
-      const { packages } = await resolveRegistry([{ name, version: '1.0.0' }], {
-        offline: false,
+      const { packages } = await resolveOnline([{ name, version: '1.0.0' }], {
         projectDir: dir
       })
       assert.strictEqual(packages[0].engines?.node, '>=2')

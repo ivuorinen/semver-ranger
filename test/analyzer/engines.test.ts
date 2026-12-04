@@ -23,19 +23,19 @@ describe('analyzeEngines', () => {
       { name: 'b', version: '2.0.0', engines: { node: '>=18.0.0' } }
     ]
     const nodeTarget = analyzeNode(packages)
-    assert.strictEqual(nodeTarget.ranges.length, 2)
-    assert.strictEqual(nodeTarget.intersection, '>=18.0.0')
+    assert.strictEqual(nodeTarget.installed.ranges.length, 2)
+    assert.deepStrictEqual(nodeTarget.installed.verdict, { kind: 'range', range: '>=18.0.0' })
   })
 
-  it('returns null intersection for conflicting ranges', () => {
+  it('returns a conflict for conflicting ranges', () => {
     const packages: Package[] = [
       { name: 'a', version: '1.0.0', engines: { node: '>=14.0.0 <18.0.0' } },
       { name: 'b', version: '2.0.0', engines: { node: '>=18.0.0' } }
     ]
     const nodeTarget = analyzeNode(packages)
-    assert.strictEqual(nodeTarget.intersection, null)
+    assert.ok(nodeTarget.installed.verdict.kind === 'conflict')
     assert.deepStrictEqual(
-      nodeTarget.conflicts.map(c => c.package),
+      nodeTarget.installed.verdict.conflicts.map(c => c.package),
       ['b']
     )
   })
@@ -46,7 +46,7 @@ describe('analyzeEngines', () => {
       { name: 'b', version: '2.0.0' }
     ]
     const nodeTarget = analyzeNode(packages)
-    assert.strictEqual(nodeTarget.ranges.length, 1)
+    assert.strictEqual(nodeTarget.installed.ranges.length, 1)
   })
 
   it('skips wildcard engine ranges', () => {
@@ -55,8 +55,8 @@ describe('analyzeEngines', () => {
       { name: 'b', version: '2.0.0', engines: { node: '>=18.0.0' } }
     ]
     const nodeTarget = analyzeNode(packages)
-    assert.strictEqual(nodeTarget.ranges.length, 1)
-    assert.ok(!nodeTarget.ranges.some(r => r.package === 'a'))
+    assert.strictEqual(nodeTarget.installed.ranges.length, 1)
+    assert.ok(!nodeTarget.installed.ranges.some(r => r.package === 'a'))
   })
 
   it('includes npm manager constraint when manager is npm', () => {
@@ -67,7 +67,7 @@ describe('analyzeEngines', () => {
     const npmTarget = targets.find(t => t.name === 'npm')
     assert.ok(npmTarget)
     assert.strictEqual(npmTarget.source, 'engines')
-    assert.strictEqual(npmTarget.intersection, '>=7.0.0')
+    assert.deepStrictEqual(npmTarget.installed.verdict, { kind: 'range', range: '>=7.0.0' })
   })
 
   it('leaves out the constraints of package managers not in use', () => {
@@ -80,7 +80,7 @@ describe('analyzeEngines', () => {
     )
   })
 
-  it('uses the latest engines for latestRanges', () => {
+  it('uses the latest engines for the latest ranges', () => {
     const packages: Package[] = [
       {
         name: 'a',
@@ -90,8 +90,8 @@ describe('analyzeEngines', () => {
       }
     ]
     const nodeTarget = analyzeNode(packages)
-    assert.ok(nodeTarget.latestRanges.length > 0)
-    assert.strictEqual(nodeTarget.latestRanges[0].range, '>=18')
+    assert.ok(nodeTarget.latest.ranges.length > 0)
+    assert.strictEqual(nodeTarget.latest.ranges[0].range, '>=18')
   })
 })
 
@@ -101,9 +101,9 @@ describe('analyzeEngines input handling', () => {
       { name: 'a', version: '1.0.0', engines: { node: 18 } }
     ] as unknown as Package[]
     const target = analyzeNode(packages)
-    assert.strictEqual(target.intersection, null)
+    assert.strictEqual(target.installed.verdict.kind, 'none')
     assert.deepStrictEqual(
-      target.invalidRanges.map(entry => entry.range),
+      target.installed.invalid.map(entry => entry.range),
       ['not a string: 18']
     )
   })
@@ -116,7 +116,7 @@ describe('analyzeEngines input handling', () => {
       { name: 'b', version: '1.0.0', engines: { node: null } }
     ] as unknown as Package[]
     assert.deepStrictEqual(
-      analyzeNode(packages).invalidRanges.map(entry => entry.range),
+      analyzeNode(packages).installed.invalid.map(entry => entry.range),
       ['not a string: {"toString":null}', 'not a string: null']
     )
   })
@@ -127,13 +127,13 @@ describe('analyzeEngines input handling', () => {
       { name: 'a', version: '1.0.0', latest },
       { name: 'a', version: '2.0.0', latest }
     ])
-    assert.strictEqual(target.latestRanges.length, 1)
+    assert.strictEqual(target.latest.ranges.length, 1)
   })
 
   it('reports the latest version on latest entries', () => {
     const target = analyzeNode([
       { name: 'a', version: '1.0.0', latest: { version: '3.0.0', engines: { node: '>=20' } } }
     ])
-    assert.strictEqual(target.latestRanges[0].version, '3.0.0')
+    assert.strictEqual(target.latest.ranges[0].version, '3.0.0')
   })
 })

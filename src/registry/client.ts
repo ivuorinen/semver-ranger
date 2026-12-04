@@ -2,13 +2,8 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Package } from '../types.ts'
-import {
-  getVersionData,
-  setVersionData,
-  getLatestData,
-  setLatestData,
-  isRecord
-} from '../cache/index.ts'
+import { getVersionData, setVersionData, getLatestData, setLatestData } from '../cache/index.ts'
+import { isRecord } from '../guards.ts'
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
 // npm exports a non-default `registry` to the processes it starts, but never
@@ -27,8 +22,7 @@ const MAX_STALLED_PACKAGES = 2 * CONCURRENCY
 
 type Registries = ReadonlyMap<string, string>
 
-interface ResolveOptions {
-  offline: boolean
+interface OnlineOptions {
   /**
    * Directory holding the project's .npmrc. Required: a caller that forgot it
    * would silently read the working directory's .npmrc instead.
@@ -41,19 +35,23 @@ interface ResolveOptions {
   onProgress?: (completed: number, total: number, cached: number) => void
 }
 
-type LatestManifest = RegistryManifest & { version: string }
+/** A version's constraints once the cache has kept only the fields that are objects */
+type Constraints = Pick<Package, 'engines' | 'peerDependencies'>
+/** The latest release's version and constraints, as the cache stores and serves them */
+type LatestManifest = NonNullable<Package['latest']>
+
+/** What a lookup asked for: one installed version, or the latest release */
+type Lookup =
+  { lookup: 'installed'; name: string; version: string } | { lookup: 'latest'; name: string }
 
 /**
  * A lookup whose constraints are unknown. Structured so JSON readers need no
  * parser: the `name@version (reason)` strings it replaced had to be split on an
- * `@` that scoped names also contain.
+ * `@` that scoped names also contain. `lookup` names the request: a version of
+ * `latest` used to mark the latest-release lookup, and a file package whose
+ * lockfile version reads `latest` was taken for one.
  */
-export interface Failure {
-  name: string
-  /** The installed version, or `latest` for the latest-release lookup */
-  version: string
-  reason: string
-}
+export type Failure = Lookup & { reason: string }
 
 /**
  * The requests one package sent and how many timed out. Kept per package rather
@@ -79,19 +77,36 @@ interface LookupContext {
   latestRequests: Map<string, Promise<LatestManifest | null>>
 }
 
-interface ResolveResult {
+/** A pass that asked the registry, with the cache in front of it */
+interface OnlineResult {
+  mode: 'online'
   packages: Package[]
   /** What failed and why */
   failures: Failure[]
   /** Packages not looked up because the registry stopped responding */
   skipped: Package[]
+}
+
+/** A pass that read the cache alone */
+interface OfflineResult {
+  mode: 'offline'
+  packages: Package[]
+  /** What nothing could vouch for, and why */
+  failures: Failure[]
   /**
-   * Registry packages with no cached latest data, offline only. The latest
-   * ranges leave them out, which went unreported and looked complete. Listed
-   * rather than counted, so a later filter can drop the ones it removes.
+   * Registry packages with no cached latest data. The latest ranges leave them
+   * out, which went unreported and looked complete. Listed rather than counted,
+   * so a later filter can drop the ones it removes.
    */
   latestUncached: Package[]
 }
+
+/**
+ * What a registry pass found. Each mode carries only the list it can fill: one
+ * shape for both returned `skipped: []` offline and `latestUncached: []` online,
+ * so an empty list could mean "none" or "never looked".
+ */
+export type RegistryResult = OnlineResult | OfflineResult
 
 /**
  * Reads an npm setting from the environment the way npm does: the variable name
@@ -215,10 +230,15 @@ function cachePrefix(name: string, registries: Registries): string {
   return registry === DEFAULT_REGISTRY ? '' : `${registry}|`
 }
 
+/**
+ * A registry document as it arrived. Its fields are whatever the registry sent,
+ * so they are `unknown` until fetchLatest checks the version and the cache keeps
+ * only the constraint fields that are objects.
+ */
 interface RegistryManifest {
-  version?: string
-  engines?: Record<string, string>
-  peerDependencies?: Record<string, string>
+  version?: unknown
+  engines?: unknown
+  peerDependencies?: unknown
 }
 
 /**
@@ -254,24 +274,24 @@ function thrownReason(err: unknown): string {
  * Requests one document from the registry, recording why it failed if it did.
  * Counts the request in the package's tally, so the stall breaker compares
  * timeouts with what that package actually sent rather than two per package.
- * @param {string} name The package name, used to pick the registry.
- * @param {string} tag The version or dist-tag to request.
+ * @param {Lookup} target The package and which document of it to request.
  * @param {LookupContext} context Shared state for this run.
  * @param {Tally} tally The requesting package's counts.
  * @returns {Promise<RegistryManifest | null>} The document, or null on failure.
  */
 async function fetchDocument(
-  name: string,
-  tag: string,
+  target: Lookup,
   context: LookupContext,
   tally: Tally
 ): Promise<RegistryManifest | null> {
   const fail = (reason: string): null => {
-    context.failures.push({ name, version: tag, reason })
+    context.failures.push({ ...target, reason })
     return null
   }
   try {
+    const { name } = target
     const registry = registryFor(name, context.registries)
+    const tag = target.lookup === 'latest' ? 'latest' : target.version
     const url = `${registry}/${encodeName(name)}/${encodeURIComponent(tag)}`
     tally.sent++
     const res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
@@ -293,15 +313,19 @@ async function fetchDocument(
  * @param {string} cacheKey Where the manifest is cached.
  * @param {LookupContext} context Shared state for this run.
  * @param {Tally} tally The package's request counts.
- * @returns {Promise<RegistryManifest | null>} Manifest data or null on failure.
+ * @returns {Promise<Constraints | null>} Manifest data or null on failure.
  */
 async function fetchManifest(
   pkg: Package,
   cacheKey: string,
   context: LookupContext,
   tally: Tally
-): Promise<RegistryManifest | null> {
-  const data = await fetchDocument(pkg.name, pkg.version, context, tally)
+): Promise<Constraints | null> {
+  const data = await fetchDocument(
+    { lookup: 'installed', name: pkg.name, version: pkg.version },
+    context,
+    tally
+  )
   if (data === null) return null
   return setVersionData(cacheKey, {
     engines: data.engines,
@@ -324,10 +348,10 @@ async function fetchLatest(
   context: LookupContext,
   tally: Tally
 ): Promise<LatestManifest | null> {
-  const data = await fetchDocument(name, 'latest', context, tally)
+  const data = await fetchDocument({ lookup: 'latest', name }, context, tally)
   if (data === null) return null
   if (typeof data.version !== 'string' || data.version === '') {
-    context.failures.push({ name, version: 'latest', reason: 'no version in response' })
+    context.failures.push({ lookup: 'latest', name, reason: 'no version in response' })
     return null
   }
   return setLatestData(cacheKey, {
@@ -378,7 +402,12 @@ function isUnpublished(pkg: Package, failures: Failure[]): boolean {
   if (pkg.unpublished !== true) return false
   // With no registry to ask, an uninstalled package's constraints are unknown.
   if (pkg.hasMetadata !== true) {
-    failures.push({ name: pkg.name, version: pkg.version, reason: 'not from a registry' })
+    failures.push({
+      lookup: 'installed',
+      name: pkg.name,
+      version: pkg.version,
+      reason: 'not from a registry'
+    })
   }
   return true
 }
@@ -424,10 +453,13 @@ async function processPackage(
  * constraints are unknown rather than absent, and dropping them widens the range.
  * Latest entries expire, so missing ones are counted for the same reason.
  * @param {Package[]} packages The packages to resolve.
- * @param {Registries} registries Settings from readRegistries.
- * @returns {ResolveResult} Enriched packages and the ones left unresolved.
+ * @param {string} projectDir Directory holding the project's .npmrc, which says
+ * which registry, and so which cache entries, a scoped package belongs to.
+ * @returns {OfflineResult} Enriched packages and the ones left unresolved.
+ * @throws {Error} When a .npmrc exists but cannot be read (see readRegistries).
  */
-function resolveOffline(packages: Package[], registries: Registries): ResolveResult {
+export function resolveOffline(packages: Package[], projectDir: string): OfflineResult {
+  const registries = readRegistries(projectDir)
   const failures: Failure[] = []
   const latestUncached: Package[] = []
   const resolved = packages.map(pkg => {
@@ -436,7 +468,12 @@ function resolveOffline(packages: Package[], registries: Registries): ResolveRes
     const manifest = getVersionData(`${prefix}${pkg.name}@${pkg.version}`)
     const latest = getLatestData(`${prefix}${pkg.name}`)
     if (manifest === null && pkg.hasMetadata !== true) {
-      failures.push({ name: pkg.name, version: pkg.version, reason: 'no metadata' })
+      failures.push({
+        lookup: 'installed',
+        name: pkg.name,
+        version: pkg.version,
+        reason: 'no metadata'
+      })
     }
     if (latest === null) latestUncached.push(pkg)
     return {
@@ -448,11 +485,11 @@ function resolveOffline(packages: Package[], registries: Registries): ResolveRes
       ...(latest !== null && { latest })
     }
   })
-  return { packages: resolved, failures, skipped: [], latestUncached }
+  return { mode: 'offline', packages: resolved, failures, latestUncached }
 }
 
 /**
- * Resolves packages against the npm registry, with optional offline mode.
+ * Resolves packages against the npm registry, answering from the cache first.
  *
  * CONCURRENCY workers each take the next package as soon as their last one is
  * done. Lockstep batches let one slow response idle every other slot: against a
@@ -472,16 +509,15 @@ function resolveOffline(packages: Package[], registries: Registries): ResolveRes
  * timeout, up to CONCURRENCY - 1 of them: one extra 10 s round on a dead
  * registry. Cancel their requests with a shared AbortController if that matters.
  * @param {Package[]} packages The packages to resolve.
- * @param {ResolveOptions} options Resolution options including offline flag.
- * @returns {Promise<ResolveResult>} Enriched packages plus what could not be resolved.
+ * @param {OnlineOptions} options Where the project's .npmrc is, and a progress callback.
+ * @returns {Promise<OnlineResult>} Enriched packages plus what could not be resolved.
+ * @throws {Error} When a .npmrc exists but cannot be read (see readRegistries).
  */
-export async function resolveRegistry(
+export async function resolveOnline(
   packages: Package[],
-  options: ResolveOptions
-): Promise<ResolveResult> {
+  options: OnlineOptions
+): Promise<OnlineResult> {
   const registries = readRegistries(options.projectDir)
-  if (options.offline) return resolveOffline(packages, registries)
-
   const context: LookupContext = { registries, cached: 0, failures: [], latestRequests: new Map() }
   const result = [...packages]
   const queue = packages.entries()
@@ -517,5 +553,5 @@ export async function resolveRegistry(
   await Promise.all(Array.from({ length: CONCURRENCY }, worker))
 
   const skipped = packages.filter((_, index) => !lookedUp.has(index))
-  return { packages: result, failures: context.failures, skipped, latestUncached: [] }
+  return { mode: 'online', packages: result, failures: context.failures, skipped }
 }

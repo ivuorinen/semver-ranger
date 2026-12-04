@@ -1,6 +1,7 @@
 import { globSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import semver from 'semver'
+import { isRecord } from '../guards.ts'
 import type { Package, PackageDeps } from '../types.ts'
 import { requiredManifest } from './detect.ts'
 import { reach, type InstallSets, type LockNode } from './reach.ts'
@@ -159,11 +160,7 @@ function classicNodes(content: string): Map<string, LockNode> {
 function projectManifests(projectDir: string): PackageDeps[] {
   const root = requiredManifest(projectDir)
   const workspaces: unknown = root.workspaces
-  const inObject =
-    typeof workspaces === 'object' && workspaces !== null && !Array.isArray(workspaces)
-  const patterns: unknown = inObject
-    ? ((workspaces as { packages?: unknown }).packages ?? [])
-    : (workspaces ?? [])
+  const patterns: unknown = isRecord(workspaces) ? (workspaces.packages ?? []) : (workspaces ?? [])
   if (!Array.isArray(patterns) || !patterns.every(pattern => typeof pattern === 'string')) {
     throw new Error(
       `--no-dev cannot read the workspaces field of ${join(projectDir, 'package.json')}`
@@ -198,7 +195,9 @@ interface RootSpecifiers {
 function rootSpecifiers(manifest: PackageDeps): RootSpecifiers {
   const blocks = [manifest.optionalDependencies, manifest.dependencies, manifest.devDependencies]
   const ranges = blocks.flatMap(block => Object.entries(block ?? {}))
-  const chosen = new Map<string, string>()
+  // Ranges are not validated; a non-string one is spelled as JavaScript would,
+  // and matches no lockfile entry.
+  const chosen = new Map<string, unknown>()
   for (const [name, range] of ranges) {
     if (!chosen.has(name) && range !== '' && range !== '*') chosen.set(name, range)
   }

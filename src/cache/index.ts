@@ -1,19 +1,12 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
+import { constraintFields, isRecord, type RawConstraints } from '../guards.ts'
+import type { ConstraintMap } from '../types.ts'
 
 const TTL_24H = 24 * 60 * 60 * 1000
 // Roughly 5 MB on disk. Version manifests are immutable, so nothing else evicts them.
 const MAX_VERSION_ENTRIES = 50_000
-
-/**
- * Narrows a parsed JSON value to an object with string keys.
- * @param {unknown} value The value to check.
- * @returns {boolean} True for a non-null, non-array object.
- */
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 /**
  * Returns an environment directory when it is usable.
@@ -44,8 +37,8 @@ export function getCacheDir(): string {
 }
 
 interface CachedManifest {
-  engines?: Record<string, string>
-  peerDependencies?: Record<string, string>
+  engines?: ConstraintMap
+  peerDependencies?: ConstraintMap
 }
 
 interface LatestEntry {
@@ -53,27 +46,32 @@ interface LatestEntry {
   cachedAt: number
 }
 
-interface Store<T> {
+/**
+ * One cache file in memory. Entries are `unknown` because they come from a file
+ * on disk; the getters check each one before serving it. Typed as the stored
+ * shape, a cast at load time claimed a check that never ran.
+ */
+interface Store {
   file: string
-  entries: Map<string, T>
+  entries: Map<string, unknown>
   dirty: boolean
 }
 
-let versionsStore: Store<CachedManifest> | null = null
-let latestStore: Store<LatestEntry> | null = null
+let versionsStore: Store | null = null
+let latestStore: Store | null = null
 
 /**
  * Loads a store from its JSON file. A missing or corrupt file yields an empty
  * store: the cache is only a speed optimisation, so it must never fail a run.
  * @param {string} name Store name, used as the file's base name.
- * @returns {Store<T>} The loaded store.
+ * @returns {Store} The loaded store.
  */
-function openStore<T>(name: string): Store<T> {
+function openStore(name: string): Store {
   const file = join(getCacheDir(), `${name}.json`)
-  let entries = new Map<string, T>()
+  let entries = new Map<string, unknown>()
   try {
     const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
-    if (isRecord(parsed)) entries = new Map(Object.entries(parsed) as [string, T][])
+    if (isRecord(parsed)) entries = new Map(Object.entries(parsed))
   } catch {
     // Start empty; flushCache rewrites the file.
   }
@@ -82,30 +80,30 @@ function openStore<T>(name: string): Store<T> {
 
 /**
  * Records a value in a store; it reaches disk on the next flushCache().
- * @param {Store<T>} store The store to update.
+ * @param {Store} store The store to update.
  * @param {string} key The entry key.
- * @param {T} value The entry value.
+ * @param {CachedManifest | LatestEntry} value The entry value.
  * @returns {void}
  */
-function setEntry<T>(store: Store<T>, key: string, value: T): void {
+function setEntry(store: Store, key: string, value: CachedManifest | LatestEntry): void {
   store.entries.set(key, value)
   store.dirty = true
 }
 
 /**
  * Returns the singleton store for immutable version manifests.
- * @returns {Store<CachedManifest>} The versions cache store.
+ * @returns {Store} The versions cache store.
  */
-function versionsCache(): Store<CachedManifest> {
+function versionsCache(): Store {
   versionsStore ??= openStore('versions')
   return versionsStore
 }
 
 /**
  * Returns the singleton store for latest-version data.
- * @returns {Store<LatestEntry>} The latest-version cache store.
+ * @returns {Store} The latest-version cache store.
  */
-function latestCache(): Store<LatestEntry> {
+function latestCache(): Store {
   latestStore ??= openStore('latest')
   return latestStore
 }
@@ -117,28 +115,13 @@ function latestCache(): Store<LatestEntry> {
  * Only the shape is checked. The analysis shows a non-string value as
  * unparseable; rejecting the whole object for one, as a value check did,
  * discarded its valid siblings, so every warm run reported a wider range than
- * the run that fetched the manifest.
+ * the run that fetched the manifest. The guard claims only what it checks: it
+ * used to narrow to a map of strings, which no line here verified.
  * @param {unknown} value The field's value.
  * @returns {boolean} True when absent, or a non-null, non-array object.
  */
-function isConstraintMap(value: unknown): value is Record<string, string> | undefined {
+function isConstraintMap(value: unknown): value is ConstraintMap | undefined {
   return typeof value === 'undefined' || isRecord(value)
-}
-
-/**
- * Keeps the constraint fields a store can serve back unchanged.
- *
- * Old releases on the registry declare `engines` as a string or an array, which
- * the analysis ignores. Stored as-is, the entry failed the read check on every
- * later run, so it was refetched online and called unresolved offline.
- * @param {CachedManifest} data A registry manifest's constraint fields.
- * @returns {CachedManifest} The fields that are objects; others are left out.
- */
-function constraintFields(data: CachedManifest): CachedManifest {
-  return {
-    ...(isRecord(data.engines) && { engines: data.engines }),
-    ...(isRecord(data.peerDependencies) && { peerDependencies: data.peerDependencies })
-  }
 }
 
 /**
@@ -169,10 +152,10 @@ export function getVersionData(key: string): CachedManifest | null {
  * Returns what was stored so the fetching run analyses exactly what later runs
  * read back; returning the raw manifest let the two disagree.
  * @param {string} key Cache key in the format "name@version".
- * @param {CachedManifest} data The manifest data to cache.
+ * @param {RawConstraints} data The manifest data to cache.
  * @returns {CachedManifest} The stored entry.
  */
-export function setVersionData(key: string, data: CachedManifest): CachedManifest {
+export function setVersionData(key: string, data: RawConstraints): CachedManifest {
   const entry = constraintFields(data)
   setEntry(versionsCache(), key, entry)
   return entry
@@ -220,12 +203,12 @@ export function getLatestData(name: string): (CachedManifest & { version: string
  * otherwise backdate or future-date an entry past the 24-hour expiry. Like
  * setVersionData, it returns what was stored.
  * @param {string} name Package name.
- * @param {CachedManifest & { version: string }} data Latest manifest data to cache.
+ * @param {RawConstraints & { version: string }} data Latest manifest data to cache.
  * @returns {CachedManifest & { version: string }} The stored data.
  */
 export function setLatestData(
   name: string,
-  data: CachedManifest & { version: string }
+  data: RawConstraints & { version: string }
 ): CachedManifest & { version: string } {
   const stored = { version: data.version, ...constraintFields(data) }
   setEntry(latestCache(), name, { data: stored, cachedAt: Date.now() })

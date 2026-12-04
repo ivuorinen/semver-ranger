@@ -136,6 +136,21 @@ describe('parseYarnBerryLockfile peerDependencies', () => {
     const [pkg] = parseYarnBerryLockfile(content)
     assert.deepStrictEqual(pkg.peerDependencies, { react: '18', vue: '3.0' })
   })
+
+  // Regression: a scalar `peerDependencies` was kept and typed as a map, so a
+  // --check target such as `length` read a property of the string.
+  it('drops peerDependencies that are not a mapping', () => {
+    const content = `__metadata:
+  version: 8
+
+"a@npm:^1":
+  version: 1.0.0
+  peerDependencies: react
+`
+    const [pkg] = parseYarnBerryLockfile(content)
+    assert.ok(typeof pkg !== 'undefined')
+    assert.strictEqual(typeof pkg.peerDependencies, 'undefined')
+  })
 })
 
 describe('parseYarnBerryLockfile document shape', () => {
@@ -150,6 +165,35 @@ describe('parseYarnBerryLockfile document shape', () => {
 
   it('throws on invalid YAML', () => {
     assert.throws(() => parseYarnBerryLockfile('"a@npm:^1":\n  version: "unterminated\n'))
+  })
+
+  // Regression: entries were cast to their types unchecked. A scalar or list entry
+  // had no version and was dropped without a word, a mapping version became the
+  // package's version, and a mapping resolution was read as no resolution.
+  for (const [label, entry, message] of [
+    ['a scalar entry', ' garbage', 'entry "a@npm:^1.0.0" is not a mapping'],
+    ['a list entry', ' [x]', 'entry "a@npm:^1.0.0" is not a mapping'],
+    ['a mapping version', '\n  version: { x: y }', '"version" of "a@npm:^1.0.0" is not a string'],
+    [
+      'a mapping resolution',
+      '\n  version: 1.0.0\n  resolution: { x: y }',
+      '"resolution" of "a@npm:^1.0.0" is not a string'
+    ]
+  ] as const) {
+    it(`throws on ${label}`, () => {
+      assert.throws(
+        () => parseYarnBerryLockfile(`__metadata:\n  version: 8\n\n"a@npm:^1.0.0":${entry}\n`),
+        (err: unknown) =>
+          err instanceof Error && err.message === `Failed to parse yarn berry lockfile: ${message}`
+      )
+    })
+  }
+
+  it('throws when __metadata is not a mapping', () => {
+    assert.throws(
+      () => parseYarnBerryLockfile('__metadata: x\n'),
+      /Failed to parse yarn berry lockfile: entry "__metadata" is not a mapping/u
+    )
   })
 
   it('reads an entry key too long for implicit YAML syntax', () => {

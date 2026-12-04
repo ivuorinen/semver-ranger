@@ -1,32 +1,51 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { isRecord } from '../guards.ts'
 import type { DetectedLockfile, PackageDeps } from '../types.ts'
 
 const HEADER_LENGTH = 512
 
-interface ProjectManifest {
-  deps: PackageDeps | null
-  /** Why an existing package.json could not be used */
-  error: string | null
-}
+/**
+ * A project's package.json, as far as reading it got. One field per outcome:
+ * a `deps` and an `error` that were each nullable also allowed both and neither,
+ * and the cast that filled `deps` let `null` pass for a missing file.
+ */
+type ProjectManifest =
+  | { kind: 'found'; deps: PackageDeps }
+  | { kind: 'missing' }
+  /** It exists, but could not be read, parsed, or used */
+  | { kind: 'unusable'; error: string }
+
+const DEPENDENCY_BLOCKS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const
 
 /**
  * Reads the project's package.json once, for every stage that needs it.
  *
  * A missing file is ordinary, since a lockfile can be analysed on its own. An
  * unusable one is reported, because ignoring it silently switched off --no-dev
- * and peer detection.
+ * and peer detection. The parsed file is checked, not cast: `[]` passed for a
+ * manifest without dependencies, so --no-dev kept every package, and a string
+ * `devDependencies` named no dev package.
  * @param {string} projectDir Directory containing package.json.
  * @returns {ProjectManifest} The parsed manifest, or why it could not be read.
  */
 export function readProjectManifest(projectDir: string): ProjectManifest {
+  let parsed: unknown
   try {
-    const raw = readFileSync(join(projectDir, 'package.json'), 'utf8')
-    return { deps: JSON.parse(raw) as PackageDeps, error: null }
+    parsed = JSON.parse(readFileSync(join(projectDir, 'package.json'), 'utf8'))
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { deps: null, error: null }
-    return { deps: null, error: (err as Error).message }
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'unusable', error: (err as Error).message }
   }
+  if (!isRecord(parsed)) return { kind: 'unusable', error: 'not a JSON object' }
+  const deps: PackageDeps = { workspaces: parsed.workspaces }
+  for (const field of DEPENDENCY_BLOCKS) {
+    const block = parsed[field]
+    if (typeof block === 'undefined') continue
+    if (!isRecord(block)) return { kind: 'unusable', error: `"${field}" is not an object` }
+    deps[field] = block
+  }
+  return { kind: 'found', deps }
 }
 
 /**
@@ -39,15 +58,13 @@ export function readProjectManifest(projectDir: string): ProjectManifest {
  * between made no package dev-only, passing the whole lockfile off as production.
  * @param {string} dir Directory holding the package.json.
  * @returns {PackageDeps} The parsed manifest.
- * @throws {Error} If the package.json is missing, cannot be read or parsed, or is null.
+ * @throws {Error} If the package.json is missing or unusable.
  */
 export function requiredManifest(dir: string): PackageDeps {
-  const { deps, error } = readProjectManifest(dir)
-  if (deps === null) {
-    const reason = error === null ? '' : `: ${error}`
-    throw new Error(`--no-dev needs a readable package.json in ${dir}${reason}`)
-  }
-  return deps
+  const manifest = readProjectManifest(dir)
+  if (manifest.kind === 'found') return manifest.deps
+  const reason = manifest.kind === 'unusable' ? `: ${manifest.error}` : ''
+  throw new Error(`--no-dev needs a readable package.json in ${dir}${reason}`)
 }
 
 /**
@@ -79,11 +96,11 @@ export function lockfileAt(path: string): DetectedLockfile | null {
   switch (basename(path)) {
     case 'npm-shrinkwrap.json':
     case 'package-lock.json':
-      return { path, type: 'npm', manager: 'npm' }
+      return { path, type: 'npm' }
     case 'pnpm-lock.yaml':
-      return { path, type: 'pnpm', manager: 'pnpm' }
+      return { path, type: 'pnpm' }
     case 'yarn.lock':
-      return { path, type: isYarnBerry(path) ? 'yarn-berry' : 'yarn-classic', manager: 'yarn' }
+      return { path, type: isYarnBerry(path) ? 'yarn-berry' : 'yarn-classic' }
     default:
       return null
   }

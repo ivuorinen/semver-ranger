@@ -146,28 +146,38 @@ computed range look safer than it is.
 ### JSON output
 
 With `--json`, stdout is one object:
-`{ "targets": [...], "unresolved": [...], "skipped": 0, "latestUncached": 0 }`.
-`targets` has one entry per analysed constraint (`node`, the package manager,
-each peer target), with its ranges, intersections and conflicts at the installed
-and latest versions. `unresolved` lists lookups whose constraints are unknown,
-each as `{ "name", "version", "reason" }`, where `version` is `latest` for the
-latest-release lookup. `skipped` counts packages not looked up because the
-registry stopped responding. `latestUncached` counts packages with no cached
-latest data in an `--offline` run. An `unresolved` entry for an installed
-version means the installed ranges may be too permissive; one whose `version` is
-`latest` means the latest ranges leave that package out, as does every package
-`latestUncached` counts. A non-zero `skipped` affects both. Through 5.x,
-`--json` printed the bare `targets` array.
+`{ "targets": [...], "unresolved": [...], "registry": {...} }`. `targets` has
+one entry per analysed constraint (`node`, the package manager, each peer
+target): `{ "name", "source", "installed", "latest" }`, where `installed` and
+`latest` each hold `ranges` (every declared range), `invalid` (the ranges that
+are not valid semver) and a `verdict`. The verdict is
+`{ "kind": "range", "range" }` for the safe range,
+`{ "kind": "conflict", "conflicts" }` with the entries that break it, or
+`{ "kind": "none" }` when no valid range was declared. `unresolved` lists
+lookups whose constraints are unknown, each as
+`{ "lookup": "installed", "name", "version", "reason" }` for an installed
+version or `{ "lookup": "latest", "name", "reason" }` for the latest-release
+lookup. `registry` is `{ "mode": "online", "skipped" }`, where `skipped` counts
+packages not looked up because the registry stopped responding, or, with
+`--offline`, `{ "mode": "offline", "latestUncached" }`, where `latestUncached`
+counts packages with no cached latest data. An `installed` entry means the
+installed ranges may be too permissive; a `latest` entry means the latest ranges
+leave that package out, as does every package `latestUncached` counts. A
+non-zero `skipped` affects both. Through 5.x, `--json` printed the bare
+`targets` array. 6.x printed top-level `skipped` and `latestUncached` counts
+instead of `registry`, flat target fields (`ranges`, `intersection`,
+`conflicts`, `invalidRanges` and their `latest`-prefixed twins) instead of
+`installed` and `latest`, and `unresolved` entries without `lookup`, whose
+`version` read `latest` for the latest-release lookup.
 
-A target has a conflict when its `conflicts` (installed) or `latestConflicts`
-list is non-empty. `intersection` is also `null` when no installed version
-declares a valid range, so test the lists, not `null`. To fail a CI job on an
-installed conflict or an unresolved lookup:
+A target has a conflict when the `kind` of its `installed` or `latest` verdict
+is `conflict`. To fail a CI job on an installed conflict or an unresolved
+lookup:
 
 ```sh
 semver-ranger --json | node -e '
 const a = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
-const conflict = a.targets.some(t => t.conflicts.length > 0)
+const conflict = a.targets.some(t => t.installed.verdict.kind === "conflict")
 process.exit(conflict || a.unresolved.length > 0 ? 1 : 0)'
 ```
 
@@ -272,9 +282,11 @@ src/
   cli.ts          Entry point — argument parsing, pipeline orchestration and
                   JSON output
   types.ts        Shared TypeScript type definitions
+  guards.ts       Checks for untrusted JSON and YAML input
   analyzer/       Semver intersection logic for engines and peer constraints
   parsers/        Lockfile parsers and production install sets: npm, yarn
-                  classic/berry, pnpm, detect, reach
+                  classic/berry, pnpm, detect, reach; index maps each
+                  format to its parser and package manager
   registry/       npm registry client and local node_modules fallback
   graph/          --no-dev filter; format knowledge stays in parsers/
   cache/          JSON file cache for registry responses

@@ -218,8 +218,8 @@ describe('filterDevPackages on yarn classic lockfiles', () => {
       assertMemberRefused('{ not json', /^: ./u)
     })
 
-    it('refuses a member whose manifest is null', () => {
-      assertMemberRefused('null', /^$/u)
+    it('refuses a member whose manifest is null, naming why', () => {
+      assertMemberRefused('null', /^: not a JSON object$/u)
     })
 
     it('reads an object with no packages as no members', () => {

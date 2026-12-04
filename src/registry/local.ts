@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isRecord } from '../cache/index.ts'
+import { constraintFields, isRecord } from '../guards.ts'
 import type { Package } from '../types.ts'
 
+/** An installed package.json; nothing in it is checked until resolveLocal reads it */
 interface PackageManifest {
-  version?: string
-  engines?: Record<string, string>
-  peerDependencies?: Record<string, string>
+  version?: unknown
+  engines?: unknown
+  peerDependencies?: unknown
 }
 
 /**
@@ -37,6 +38,8 @@ function readLocalManifest(name: string, projectDir: string): PackageManifest | 
  * version matches, so a hoisted copy never lends its constraints to a
  * different version of the same package. An aliased package is read from the
  * directory it is installed under, which is the alias and not its real name.
+ * A constraint field that is not an object leaves the lockfile's value in place
+ * (see constraintFields).
  * @param {Package[]} packages List of packages to resolve.
  * @param {string} projectDir The root project directory.
  * @returns {Package[]} Packages enriched with local manifest data.
@@ -46,11 +49,6 @@ export function resolveLocal(packages: Package[], projectDir: string): Package[]
     const manifest = readLocalManifest(pkg.alias ?? pkg.name, projectDir)
     if (manifest === null) return pkg
     if (typeof manifest.version === 'string' && manifest.version !== pkg.version) return pkg
-    return {
-      ...pkg,
-      engines: manifest.engines ?? pkg.engines,
-      peerDependencies: manifest.peerDependencies ?? pkg.peerDependencies,
-      hasMetadata: true
-    }
+    return { ...pkg, ...constraintFields(manifest), hasMetadata: true }
   })
 }

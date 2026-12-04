@@ -1,12 +1,5 @@
 import semver from 'semver'
-import type { AnalysisTarget, Package, RangeEntry } from '../types.ts'
-
-interface IntersectionResult {
-  intersection: string | null
-  conflicts: RangeEntry[]
-  /** Entries whose range string is not valid semver and could not be intersected */
-  invalid: RangeEntry[]
-}
+import type { AnalysisTarget, Package, RangeAnalysis, RangeEntry } from '../types.ts'
 
 /**
  * Simplifies one AND-group by deduplicating comparators.
@@ -264,12 +257,12 @@ function widestRun(first: RangeEntry, sorted: RangeEntry[]): GreedyRun {
 
 /**
  * Computes the semver intersection of multiple range entries.
- * Returns null intersection with conflicts if ranges are disjoint, and reports
- * separately any entries whose range string is not valid semver.
+ * The verdict is a conflict if the ranges are disjoint; entries whose range
+ * string is not valid semver are reported separately, beside any verdict.
  * @param {RangeEntry[]} ranges Array of range entries to intersect.
- * @returns {IntersectionResult} The intersection result with any conflicts.
+ * @returns {RangeAnalysis} The ranges, their verdict and the invalid ones.
  */
-export function computeIntersection(ranges: RangeEntry[]): IntersectionResult {
+export function computeIntersection(ranges: RangeEntry[]): RangeAnalysis {
   const valid: RangeEntry[] = []
   const invalid: RangeEntry[] = []
   for (const entry of ranges) {
@@ -296,7 +289,7 @@ export function computeIntersection(ranges: RangeEntry[]): IntersectionResult {
 
   const [first] = sorted
   if (typeof first === 'undefined') {
-    return { intersection: null, conflicts: [], invalid }
+    return { ranges, verdict: { kind: 'none' }, invalid }
   }
 
   const best = widestRun(first, sorted)
@@ -304,14 +297,15 @@ export function computeIntersection(ranges: RangeEntry[]): IntersectionResult {
   // The seed is accepted unchecked, so when every range is unsatisfiable the
   // winning seed would escape blame, or be reported as the safe range if alone.
   if (!satisfiable(best.combined)) {
-    return { intersection: null, conflicts: [...best.accepted, ...best.conflicts], invalid }
+    const conflicts = [...best.accepted, ...best.conflicts]
+    return { ranges, verdict: { kind: 'conflict', conflicts }, invalid }
   }
 
   if (best.conflicts.length > 0) {
-    return { intersection: null, conflicts: best.conflicts, invalid }
+    return { ranges, verdict: { kind: 'conflict', conflicts: best.conflicts }, invalid }
   }
 
-  return { intersection: simplifyRange(best.combined), conflicts: [], invalid }
+  return { ranges, verdict: { kind: 'range', range: simplifyRange(best.combined) }, invalid }
 }
 
 /**
@@ -382,23 +376,10 @@ export function analyzeTarget(
 
   if (ranges.length === 0 && latestRanges.length === 0) return null
 
-  const { intersection, conflicts, invalid } = computeIntersection(ranges)
-  const {
-    intersection: latestIntersection,
-    conflicts: latestConflicts,
-    invalid: latestInvalid
-  } = computeIntersection(latestRanges)
-
   return {
     name,
     source,
-    ranges,
-    intersection,
-    conflicts,
-    invalidRanges: invalid,
-    latestRanges,
-    latestIntersection,
-    latestConflicts,
-    latestInvalidRanges: latestInvalid
+    installed: computeIntersection(ranges),
+    latest: computeIntersection(latestRanges)
   }
 }
