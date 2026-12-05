@@ -88,12 +88,17 @@ export function optionalString(value: unknown, message: string): string | undefi
  * `react@^16` name their range, and a bare name allows any version. CommonJS
  * lists such as `["v8", "node"]` name engines, so a list entry is never taken
  * for a node range.
+ *
+ * The entries are collected in a Map and become own properties through
+ * Object.fromEntries. Assigned to a plain object, an entry named `__proto__`
+ * set its prototype instead of adding a key: the range was dropped and the name
+ * could be listed twice.
  * @param {ConstraintField} field The field the list came from.
  * @param {unknown[]} entries The list.
  * @returns {FieldRead} The map, or why an entry has no place in one.
  */
 function listToMap(field: ConstraintField, entries: unknown[]): FieldRead {
-  const map: Record<string, string> = {}
+  const ranges = new Map<string, string>()
   for (const entry of entries) {
     if (typeof entry !== 'string') {
       return { kind: 'unusable', error: `"${field}" has an entry that is not a string` }
@@ -104,14 +109,14 @@ function listToMap(field: ConstraintField, entries: unknown[]): FieldRead {
     if (typeof name === 'undefined') {
       return { kind: 'unusable', error: `"${field}" entry ${JSON.stringify(text)} names nothing` }
     }
-    if (Object.hasOwn(map, name)) {
+    if (ranges.has(name)) {
       return { kind: 'unusable', error: `"${field}" names ${JSON.stringify(name)} twice` }
     }
     // What follows the name, less the `@` of `react@^16`
     const range = text.slice(name.length).trim().replace(/^@/u, '').trim()
-    map[name] = range === '' ? '*' : range
+    ranges.set(name, range === '' ? '*' : range)
   }
-  return { kind: 'read', map }
+  return { kind: 'read', map: Object.fromEntries(ranges) }
 }
 
 /**

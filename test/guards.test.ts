@@ -64,6 +64,19 @@ describe('readConstraints', () => {
     })
   })
 
+  // Regression: an entry named `__proto__` was assigned to a plain object, which
+  // sets its prototype instead of adding a key, so the range was dropped and the
+  // name could be listed twice.
+  it('keeps an entry named __proto__ as a key of its own', () => {
+    assert.deepStrictEqual(fieldsOf({ peerDependencies: ['__proto__@^1'] }), {
+      peerDependencies: Object.fromEntries([['__proto__', '^1']])
+    })
+    assert.strictEqual(
+      errorOf({ peerDependencies: '__proto__@1 __proto__@2' }),
+      '"peerDependencies" names "__proto__" twice'
+    )
+  })
+
   it('refuses a field that is not a map, a string or an array', () => {
     assert.strictEqual(errorOf({ engines: 7 }), '"engines" is not an object, a string or an array')
   })
