@@ -35,6 +35,20 @@ async function runYarnNoDevAt404(lock: string, manifest: Record<string, unknown>
   }
 }
 
+/**
+ * Runs the CLI, requires exit code 0, and returns the first target's installed
+ * verdict. The tests that only check that verdict each spelled these lines
+ * out, and MegaLinter's jscpd failed the PR on the copies.
+ * @param {string} dir The project directory.
+ * @param {string[]} args The command-line arguments.
+ * @returns {Promise<unknown>} The verdict, or undefined when there is no target.
+ */
+async function firstVerdict(dir: string, args: string[]): Promise<unknown> {
+  const result = await run(dir, args)
+  assert.strictEqual(result.code, 0, result.stderr)
+  return parseJson(result.stdout).targets[0]?.installed.verdict
+}
+
 describe('--no-dev', () => {
   const packages = lockfile({
     'node_modules/prod': { version: '1.0.0', engines: { node: '>=10' } },
@@ -50,10 +64,8 @@ describe('--no-dev', () => {
       'sub/node_modules/prod/package.json': engines('>=10'),
       'sub/node_modules/tool/package.json': engines('>=99')
     })
-    const result = await run(dir, ['sub/yarn.lock', '--offline', '--no-dev', '--json'])
-    assert.strictEqual(result.code, 0, result.stderr)
-    const [target] = parseJson(result.stdout).targets
-    assert.deepStrictEqual(target?.installed.verdict, { kind: 'range', range: '>=10.0.0' })
+    const verdict = await firstVerdict(dir, ['sub/yarn.lock', '--offline', '--no-dev', '--json'])
+    assert.deepStrictEqual(verdict, { kind: 'range', range: '>=10.0.0' })
   })
 
   it('removes dev-only packages from the result', async () => {
@@ -64,10 +76,8 @@ describe('--no-dev', () => {
         devDependencies: { tool: '^1' }
       })
     })
-    const result = await run(dir, ['--offline', '--no-dev', '--json'])
-    assert.strictEqual(result.code, 0, result.stderr)
-    const [target] = parseJson(result.stdout).targets
-    assert.deepStrictEqual(target?.installed.verdict, { kind: 'range', range: '>=10.0.0' })
+    const verdict = await firstVerdict(dir, ['--offline', '--no-dev', '--json'])
+    assert.deepStrictEqual(verdict, { kind: 'range', range: '>=10.0.0' })
   })
 
   // Regression: yarn.lock records no peers, so without node_modules the filter ran
@@ -161,10 +171,8 @@ describe('--no-dev', () => {
   ]
   for (const [format, files] of lockfileOnly) {
     it(`filters a ${format} lockfile with no package.json beside it`, async () => {
-      const result = await run(project(files), ['--offline', '--no-dev', '--json'])
-      assert.strictEqual(result.code, 0, result.stderr)
-      const [target] = parseJson(result.stdout).targets
-      assert.deepStrictEqual(target?.installed.verdict, { kind: 'range', range: '>=10.0.0' })
+      const verdict = await firstVerdict(project(files), ['--offline', '--no-dev', '--json'])
+      assert.deepStrictEqual(verdict, { kind: 'range', range: '>=10.0.0' })
     })
   }
 
