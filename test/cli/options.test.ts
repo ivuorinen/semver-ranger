@@ -52,15 +52,15 @@ describe('command line', () => {
       'package-lock.json': lockfile({
         'node_modules/a': { version: '1.0.0', engines: { node: '>=20' } }
       }),
-      '.cache/semver-ranger/latest.json': cachedLatest({ a: { version: '1.0.0' } })
+      '.cache/semver-ranger/latest-2.json': cachedLatest({ a: { version: '1.0.0' } })
     })
     const result = await run(dir, ['--offline', '--json'])
     assert.strictEqual(result.code, 0, result.stderr)
     assert.strictEqual(result.stderr, '')
-    const { targets, unresolved, skipped, latestUncached } = parseJson(result.stdout)
+    const { targets, unresolved, registry } = parseJson(result.stdout)
     assert.strictEqual(targets[0]?.name, 'node')
-    assert.strictEqual(targets[0]?.intersection, '>=20.0.0')
-    assert.deepStrictEqual([unresolved, skipped, latestUncached], [[], 0, 0])
+    assert.deepStrictEqual(targets[0]?.installed.verdict, { kind: 'range', range: '>=20.0.0' })
+    assert.deepStrictEqual([unresolved, registry], [[], { mode: 'offline', latestUncached: 0 }])
   })
 
   // Regression: an expired latest cache reached stderr only, so a script read
@@ -69,7 +69,10 @@ describe('command line', () => {
     const dir = project({ 'package-lock.json': ONE_PACKAGE })
     const result = await run(dir, ['--offline', '--json'])
     assert.strictEqual(result.code, 0, result.stderr)
-    assert.strictEqual(parseJson(result.stdout).latestUncached, 1)
+    assert.deepStrictEqual(parseJson(result.stdout).registry, {
+      mode: 'offline',
+      latestUncached: 1
+    })
   })
 
   it('renders a non-string range instead of failing', async () => {
@@ -93,7 +96,7 @@ describe('command line', () => {
     assert.strictEqual(result.code, 0, result.stderr)
     const custom = parseJson(result.stdout).targets.find(target => target.name === 'custom')
     assert.strictEqual(custom?.source, 'peerDependencies')
-    assert.strictEqual(custom?.intersection, '>=1.2.0 <2.0.0-0')
+    assert.deepStrictEqual(custom?.installed.verdict, { kind: 'range', range: '>=1.2.0 <2.0.0-0' })
   })
 
   it('lists unconstrained packages only with --all', async () => {
@@ -157,8 +160,41 @@ describe('choosing a lockfile', () => {
     const result = await run(dir, ['sub/package-lock.json', '--offline', '--json'])
     assert.strictEqual(result.code, 0, result.stderr)
     const [target] = parseJson(result.stdout).targets
-    assert.strictEqual(target?.intersection, '>=22.0.0')
+    assert.deepStrictEqual(target?.installed.verdict, { kind: 'range', range: '>=22.0.0' })
   })
+
+  // Regression: an installed package.json whose constraints could not be read
+  // was left out with nothing on stderr; offline the package was only reported
+  // as having no metadata, and the reason never reached the user.
+  it('warns about an installed package.json it leaves out, naming why', async () => {
+    const dir = project({
+      'package-lock.json': ONE_PACKAGE,
+      'node_modules/a/package.json': '{"version":"1.0.0","engines":7}'
+    })
+    const result = await run(dir, ['--offline'])
+    assert.strictEqual(result.code, 0, result.stderr)
+    const file = join('node_modules', 'a', 'package.json')
+    const warning = `Warning: ignoring ${file}: "engines" is not an object, a string or an array`
+    assert.ok(result.stderr.includes(warning), result.stderr)
+  })
+
+  // The format decides the package manager, and so which engines entry besides
+  // node is analysed.
+  for (const [label, file, content, manager] of formats.filter(([, , , name]) => name !== 'npm')) {
+    it(`analyses the ${manager} engines entry of a ${label} project`, async () => {
+      const dir = project({
+        [file]: content,
+        'node_modules/a/package.json': JSON.stringify({
+          version: '1.0.0',
+          engines: { [manager]: '>=3' }
+        })
+      })
+      const result = await run(dir, ['--offline', '--json'])
+      assert.strictEqual(result.code, 0, result.stderr)
+      const target = parseJson(result.stdout).targets.find(({ name }) => name === manager)
+      assert.deepStrictEqual(target?.installed.verdict, { kind: 'range', range: '>=3.0.0' })
+    })
+  }
 
   it('fails on a path that does not exist', async () => {
     const result = await run(project({}), ['missing/package-lock.json'])

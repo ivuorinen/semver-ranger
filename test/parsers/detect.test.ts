@@ -43,8 +43,7 @@ describe('detectLockfile', () => {
     const dir = join(tmpBase, 'shrinkwrap-project')
     assert.deepStrictEqual(detectLockfile(dir), {
       path: join(dir, 'npm-shrinkwrap.json'),
-      type: 'npm',
-      manager: 'npm'
+      type: 'npm'
     })
   })
 
@@ -58,28 +57,24 @@ describe('detectLockfile', () => {
     const result = detectLockfile(join(tmpBase, 'npm-project'))
     assert.ok(result)
     assert.strictEqual(result.type, 'npm')
-    assert.strictEqual(result.manager, 'npm')
   })
 
   it('detects pnpm lockfile', () => {
     const result = detectLockfile(join(tmpBase, 'pnpm-project'))
     assert.ok(result)
     assert.strictEqual(result.type, 'pnpm')
-    assert.strictEqual(result.manager, 'pnpm')
   })
 
   it('detects yarn classic', () => {
     const result = detectLockfile(join(tmpBase, 'yarn-classic-project'))
     assert.ok(result)
     assert.strictEqual(result.type, 'yarn-classic')
-    assert.strictEqual(result.manager, 'yarn')
   })
 
   it('detects yarn berry', () => {
     const result = detectLockfile(join(tmpBase, 'yarn-berry-project'))
     assert.ok(result)
     assert.strictEqual(result.type, 'yarn-berry')
-    assert.strictEqual(result.manager, 'yarn')
   })
 
   it('returns null when no lockfile found', () => {
@@ -90,15 +85,15 @@ describe('detectLockfile', () => {
 })
 
 describe('lockfileAt', () => {
-  for (const [file, type, manager] of [
-    ['npm-shrinkwrap.json', 'npm', 'npm'],
-    ['package-lock.json', 'npm', 'npm'],
-    ['pnpm-lock.yaml', 'pnpm', 'pnpm'],
-    ['yarn.lock', 'yarn-classic', 'yarn']
+  for (const [file, type] of [
+    ['npm-shrinkwrap.json', 'npm'],
+    ['package-lock.json', 'npm'],
+    ['pnpm-lock.yaml', 'pnpm'],
+    ['yarn.lock', 'yarn-classic']
   ]) {
     it(`maps ${file} to ${type}`, () => {
       const path = join(tmpBase, 'any', file)
-      assert.deepStrictEqual(lockfileAt(path), { path, type, manager })
+      assert.deepStrictEqual(lockfileAt(path), { path, type })
     })
   }
 
@@ -142,29 +137,45 @@ describe('isYarnBerry', () => {
 })
 
 describe('readProjectManifest', () => {
+  const manifestIn = (name: string, content: string): string => {
+    const dir = join(tmpBase, name)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'package.json'), content)
+    return dir
+  }
+
   it('treats a missing file as ordinary', () => {
     assert.deepStrictEqual(readProjectManifest(join(tmpBase, 'no-such-dir')), {
-      deps: null,
-      error: null
+      kind: 'missing'
     })
   })
 
   it('reports an unparseable file', () => {
-    const dir = join(tmpBase, 'broken')
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'package.json'), '{ not json')
-    const manifest = readProjectManifest(dir)
-    assert.strictEqual(manifest.deps, null)
-    assert.match(manifest.error ?? '', /JSON/u)
+    const manifest = readProjectManifest(manifestIn('broken', '{ not json'))
+    assert.strictEqual(manifest.kind, 'unusable')
+    assert.match(manifest.error, /JSON/u)
   })
 
   it('returns the parsed dependencies of a valid file', () => {
-    const dir = join(tmpBase, 'valid')
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'package.json'), '{"dependencies":{"a":"^1"}}')
+    const dir = manifestIn('valid', '{"dependencies":{"a":"^1"},"workspaces":["p/*"]}')
     assert.deepStrictEqual(readProjectManifest(dir), {
-      deps: { dependencies: { a: '^1' } },
-      error: null
+      kind: 'found',
+      deps: { dependencies: { a: '^1' }, workspaces: ['p/*'] }
     })
   })
+
+  // Regression: the parsed file was cast to PackageDeps unchecked. `[]` passed for
+  // a manifest with no dependencies, so --no-dev kept every package; `null` was
+  // taken for a missing file; and a string devDependencies named no dev package.
+  for (const [label, content, error] of [
+    ['a list', '[]', 'not a JSON object'],
+    ['null', 'null', 'not a JSON object'],
+    ['a string devDependencies', '{"devDependencies":"b"}', '"devDependencies" is not an object'],
+    ['a list of dependencies', '{"dependencies":["a"]}', '"dependencies" is not an object']
+  ] as const) {
+    it(`reports a file holding ${label} as unusable`, () => {
+      const dir = manifestIn(`unusable-${label.replace(/\W/gu, '')}`, content)
+      assert.deepStrictEqual(readProjectManifest(dir), { kind: 'unusable', error })
+    })
+  }
 })

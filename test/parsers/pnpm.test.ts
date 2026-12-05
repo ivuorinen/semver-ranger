@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parsePnpmLockfile } from '../../src/parsers/pnpm.ts'
+import { parsePnpmLockfile, pnpmInstallSets } from '../../src/parsers/pnpm.ts'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 const fixturesDir = join(currentDir, '../fixtures')
@@ -135,7 +135,8 @@ snapshots:
   // so offline its unknown constraints went unreported.
   it('does not mark a snapshot without a packages entry as carrying metadata', () => {
     const [pkg] = parsePnpmLockfile("lockfileVersion: '9.0'\nsnapshots:\n  a@1.0.0: {}\n")
-    assert.strictEqual(pkg?.hasMetadata, false)
+    assert.ok(typeof pkg !== 'undefined')
+    assert.strictEqual(typeof pkg.hasMetadata, 'undefined')
   })
 
   it('marks a v6 package as carrying metadata even when its entry is empty', () => {
@@ -169,6 +170,99 @@ snapshots:
   it('keeps peerDependencies for a peer-suffixed snapshot key', () => {
     const packages = parsePnpmLockfile(V9_WITH_PEERS)
     assert.deepStrictEqual(packages[0].peerDependencies, { vue: '^3.2.0' })
+  })
+})
+
+describe('parsePnpmLockfile constraint fields', () => {
+  const lockWith = (fields: string): string => `lockfileVersion: '9.0'
+packages:
+  old@1.0.0:
+${fields}
+snapshots:
+  old@1.0.0: {}
+`
+
+  // Regression: an `engines` string or a `peerDependencies` list, as old
+  // manifests declare them, was dropped, so the package was left out of the
+  // ranges it constrains with nothing to say so.
+  it('reads engines and peerDependencies given as a string or a list', () => {
+    const [pkg] = parsePnpmLockfile(lockWith('    engines: node >= 0.4\n    peerDependencies: [x]'))
+    assert.ok(typeof pkg !== 'undefined')
+    assert.deepStrictEqual(pkg.engines, { node: '>= 0.4' })
+    assert.deepStrictEqual(pkg.peerDependencies, { x: '*' })
+  })
+
+  it('refuses a constraint field that cannot be read, naming the entry', () => {
+    assert.throws(() => parsePnpmLockfile(lockWith('    peerDependencies: ">=16"')), {
+      message:
+        'unrecognised pnpm-lock.yaml: entry "old@1.0.0": ' +
+        '"peerDependencies" entry ">=16" names nothing'
+    })
+  })
+})
+
+describe('parsePnpmLockfile entry validation', () => {
+  const v9 = (packages: string, snapshots = '  a@1.0.0: {}'): string =>
+    `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      a:
+        specifier: ^1
+        version: 1.0.0
+packages:
+${packages}
+snapshots:
+${snapshots}
+`
+
+  // An entry with nothing under its key is written as null, and pnpm writes such
+  // entries; the key alone names the package, which recorded no constraints.
+  it('reads an empty entry as a package with no constraints', () => {
+    const content = v9('  a@1.0.0:', '  a@1.0.0:')
+    assert.deepStrictEqual(parsePnpmLockfile(content), [
+      { name: 'a', version: '1.0.0', hasMetadata: true }
+    ])
+    assert.deepStrictEqual(pnpmInstallSets(content), {
+      production: new Set(['a@1.0.0']),
+      dev: new Set()
+    })
+  })
+
+  // Regression: entries were cast to their types unchecked. `version: 2` reached
+  // the output table and crashed it with a TypeError, and a scalar or list entry
+  // was vouched for as recording no constraints.
+  for (const [label, content, message] of [
+    [
+      'a numeric version',
+      v9('  a@1.0.0: { version: 2 }'),
+      '"version" of "a@1.0.0" is not a string'
+    ],
+    ['a scalar entry', v9('  a@1.0.0: x'), 'entry "a@1.0.0" is not a mapping'],
+    ['a list entry', v9('  a@1.0.0: [x]'), 'entry "a@1.0.0" is not a mapping']
+  ] as const) {
+    it(`refuses ${label} with a message`, () => {
+      for (const parse of [parsePnpmLockfile, pnpmInstallSets]) {
+        assert.throws(
+          () => parse(content),
+          (err: unknown) =>
+            err instanceof Error &&
+            !(err instanceof TypeError) &&
+            err.message === `unrecognised pnpm-lock.yaml: ${message}`
+        )
+      }
+    })
+  }
+
+  // Regression: a scalar snapshot was read as a package with no dependencies, so
+  // --no-dev stopped its walk there.
+  it('refuses a scalar snapshot entry when walking the graph', () => {
+    assert.throws(
+      () => pnpmInstallSets(v9('  a@1.0.0: {}', '  a@1.0.0: x')),
+      (err: unknown) =>
+        err instanceof Error &&
+        err.message === 'unrecognised pnpm-lock.yaml: entry "a@1.0.0" is not a mapping'
+    )
   })
 })
 

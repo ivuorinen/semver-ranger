@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, mock } from 'node:test'
+import type { Package } from '../../src/types.ts'
 import { labels, makeDualFetch, makeFailFetch, online } from './helpers.ts'
 
 describe('registry requests', () => {
@@ -33,7 +34,7 @@ describe('registry requests', () => {
   // The breaker trips on the eighth stalled package in a row; the three packages
   // other workers had started by then still run, so 11 of 40 are looked up.
   it('stops after consecutive packages whose every request timed out', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     let calls = 0
     const stall = pkgs('stall', 40)
     await withFetch(
@@ -42,7 +43,7 @@ describe('registry requests', () => {
         return await timeout()
       },
       async () => {
-        const result = await resolveRegistry(stall, online)
+        const result = await resolveOnline(stall, online)
         assert.strictEqual(calls, 22)
         assert.strictEqual(result.packages.length, 40)
         assert.deepStrictEqual(result.skipped, stall.slice(11))
@@ -53,7 +54,7 @@ describe('registry requests', () => {
   // Regression: the breaker expected two requests per package, so once the version
   // lookups were cached only /latest went out and no batch ever counted as stalled.
   it('stops at a stalled registry when the version lookups are cached', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     const { setVersionData } = await import('../../src/cache/index.ts')
     const warm = pkgs('warm-stall', 40)
     for (const { name } of warm) setVersionData(`${name}@1.0.0`, {})
@@ -64,7 +65,7 @@ describe('registry requests', () => {
         return await timeout()
       },
       async () => {
-        const result = await resolveRegistry(warm, online)
+        const result = await resolveOnline(warm, online)
         assert.strictEqual(calls, 11)
         assert.deepStrictEqual(result.skipped, warm.slice(11))
       }
@@ -74,7 +75,7 @@ describe('registry requests', () => {
   // Regression: one stall count for the run let a dead scoped registry stop the
   // lookups of packages that a responsive registry would have answered for.
   it('stops only the registry that stalled', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     const project = mkdtempSync(join(tmpdir(), 'semver-ranger-stall-scope-'))
     writeFileSync(join(project, '.npmrc'), '@dead:registry=https://dead.example/\n')
     const dead = pkgs('@dead/x', 12)
@@ -85,8 +86,7 @@ describe('registry requests', () => {
         : { ok: false, status: 404 }
     try {
       await withFetch(answering, async () => {
-        const result = await resolveRegistry([...dead, ...live], {
-          offline: false,
+        const result = await resolveOnline([...dead, ...live], {
           projectDir: project
         })
         assert.deepStrictEqual(result.skipped, dead.slice(11))
@@ -97,7 +97,7 @@ describe('registry requests', () => {
   })
 
   it('counts only consecutive stalled packages', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     // Seven packages time out, one answers, seven more time out: fourteen stalled,
     // never eight in a row.
     const interrupted = async (input: unknown) => {
@@ -105,50 +105,50 @@ describe('registry requests', () => {
       return index % 8 === 7 ? { ok: false, status: 404 } : await timeout()
     }
     await withFetch(interrupted, async () => {
-      const result = await resolveRegistry(pkgs('interrupted', 16), online)
+      const result = await resolveOnline(pkgs('interrupted', 16), online)
       assert.strictEqual(result.failures.length, 32)
       assert.deepStrictEqual(result.skipped, [])
     })
   })
 
   it('does not count a package whose requests only partly time out', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     // Every /latest times out, every version lookup answers.
     const partial = async (input: unknown) =>
       String(input).endsWith('/latest') ? await timeout() : { ok: false, status: 404 }
     await withFetch(partial, async () => {
-      const result = await resolveRegistry(pkgs('partial', 12), online)
+      const result = await resolveOnline(pkgs('partial', 12), online)
       assert.strictEqual(result.failures.length, 24)
       assert.deepStrictEqual(result.skipped, [])
     })
   })
 
   it('keeps going when requests fail for a reason other than a timeout', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     await withFetch(makeFailFetch(), async () => {
-      const result = await resolveRegistry(pkgs('fail', 20), online)
+      const result = await resolveOnline(pkgs('fail', 20), online)
       assert.deepStrictEqual(result.skipped, [])
       assert.strictEqual(result.failures.length, 40)
     })
   })
 
   it('does not treat a network error as a stalled registry', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     const reset = async () => {
       throw new Error('ECONNRESET')
     }
     await withFetch(reset, async () => {
-      const result = await resolveRegistry(pkgs('reset', 20), online)
+      const result = await resolveOnline(pkgs('reset', 20), online)
       assert.deepStrictEqual(result.skipped, [])
       assert.strictEqual(result.failures.length, 40)
     })
   })
 
   it('reports progress once per package', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     const calls: number[][] = []
     await withFetch(makeFailFetch(), async () => {
-      await resolveRegistry(pkgs('progress', 8), {
+      await resolveOnline(pkgs('progress', 8), {
         ...online,
         onProgress: (...args) => calls.push(args)
       })
@@ -162,7 +162,7 @@ describe('registry requests', () => {
   // Regression: lookups ran in lockstep batches of four, so one slow response held
   // back the next package until the whole batch finished.
   it('starts the next package while a slow one is still in flight', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     const events: string[] = []
     const slowFirst = async (input: unknown) => {
       const url = String(input)
@@ -175,7 +175,7 @@ describe('registry requests', () => {
       return { ok: false, status: 404 }
     }
     await withFetch(slowFirst, async () => {
-      await resolveRegistry(pkgs('pool', 5), online)
+      await resolveOnline(pkgs('pool', 5), online)
     })
     assert.ok(events.indexOf('start 4') < events.indexOf('slow done'), events.join(', '))
   })
@@ -183,7 +183,7 @@ describe('registry requests', () => {
   // A thrown lookup is a bug, not a failed request: it ends the run, and the other
   // workers stop taking packages instead of fetching on in the background.
   it('stops handing out packages when a lookup throws', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     const fetched: string[] = []
     const record = async (input: unknown) => {
       fetched.push(String(input))
@@ -193,7 +193,7 @@ describe('registry requests', () => {
       index === 4 ? { ...pkg, name: 123 as never } : pkg
     )
     await withFetch(record, async () => {
-      await assert.rejects(resolveRegistry(packages, online), TypeError)
+      await assert.rejects(resolveOnline(packages, online), TypeError)
     })
     // The fifth package goes to the first worker to free up, while three others are
     // still fetching. Those finish; the sixth never starts.
@@ -206,7 +206,7 @@ describe('registry requests', () => {
   // Regression: every cache hit counted, beside a package count, so a warm run
   // showed `5/5 (10 cached)`.
   it('counts a package as cached only when neither lookup needs a request', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     const { setVersionData, setLatestData } = await import('../../src/cache/index.ts')
     const [warm, half] = pkgs('cached-count', 2)
     setVersionData(`${warm.name}@1.0.0`, {})
@@ -214,7 +214,7 @@ describe('registry requests', () => {
     setLatestData(warm.name, { version: '1.0.0' })
     const calls: number[][] = []
     await withFetch(makeFailFetch(), async () => {
-      await resolveRegistry([warm, half], {
+      await resolveOnline([warm, half], {
         ...online,
         onProgress: (...args) => calls.push(args)
       })
@@ -229,7 +229,7 @@ describe('registry requests', () => {
   // Regression: versions of one package, adjacent in yarn and pnpm lockfiles, each
   // requested /latest and each reported the same failure.
   it('requests /latest once for several versions of one package', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     const [{ name }] = pkgs('versions', 1)
     // Five is more than the workers, so a version started later must not ask again either.
     const versions = ['1.0.0', '2.0.0', '3.0.0', '4.0.0', '5.0.0']
@@ -240,7 +240,7 @@ describe('registry requests', () => {
         return { ok: false, status: 404 }
       },
       async () => {
-        const { failures } = await resolveRegistry(
+        const { failures } = await resolveOnline(
           versions.map(version => ({ name, version })),
           online
         )
@@ -254,7 +254,7 @@ describe('registry requests', () => {
   })
 
   it('sets a ten-second timeout on every request', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     const signals: unknown[] = []
     const spy = mock.method(AbortSignal, 'timeout')
     try {
@@ -264,7 +264,7 @@ describe('registry requests', () => {
           return { ok: false, status: 404 }
         },
         async () => {
-          await resolveRegistry(pkgs('signal', 1), online)
+          await resolveOnline(pkgs('signal', 1), online)
         }
       )
       assert.deepStrictEqual(
@@ -280,7 +280,7 @@ describe('registry requests', () => {
   })
 
   it('does not look up a workspace member', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     let calls = 0
     await withFetch(
       async () => {
@@ -288,8 +288,13 @@ describe('registry requests', () => {
         return { ok: false, status: 404 }
       },
       async () => {
-        const member = { name: '@me/a', version: '1.0.0', unpublished: true, hasMetadata: true }
-        const { failures, packages } = await resolveRegistry([member], online)
+        const member: Package = {
+          name: '@me/a',
+          version: '1.0.0',
+          unpublished: true,
+          hasMetadata: true
+        }
+        const { failures, packages } = await resolveOnline([member], online)
         assert.strictEqual(calls, 0)
         assert.deepStrictEqual(failures, [])
         assert.deepStrictEqual(packages, [member])
@@ -300,7 +305,7 @@ describe('registry requests', () => {
   // Regression: a git package's name was sent to the public registry, which could
   // also answer with an unrelated package of the same name.
   it('reports an unpublished package with no metadata without looking it up', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     let calls = 0
     await withFetch(
       async () => {
@@ -308,8 +313,8 @@ describe('registry requests', () => {
         return { ok: false, status: 404 }
       },
       async () => {
-        const fromGit = { name: 'private-thing', version: '1.0.0', unpublished: true }
-        const { failures, packages } = await resolveRegistry([fromGit], online)
+        const fromGit: Package = { name: 'private-thing', version: '1.0.0', unpublished: true }
+        const { failures, packages } = await resolveOnline([fromGit], online)
         assert.strictEqual(calls, 0)
         assert.deepStrictEqual(labels(failures), ['private-thing@1.0.0 (not from a registry)'])
         assert.deepStrictEqual(packages, [fromGit])
@@ -318,7 +323,7 @@ describe('registry requests', () => {
   })
 
   it('prefers registry data over lockfile data', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     await withFetch(
       makeDualFetch(
         { engines: { node: '>=20' }, peerDependencies: { a: '^2' } },
@@ -326,7 +331,7 @@ describe('registry requests', () => {
       ),
       async () => {
         const [pkg] = pkgs('precedence', 1)
-        const { packages } = await resolveRegistry(
+        const { packages } = await resolveOnline(
           [{ ...pkg, engines: { node: '>=10' }, peerDependencies: { a: '^1' } }],
           online
         )
@@ -337,7 +342,7 @@ describe('registry requests', () => {
   })
 
   it('encodes lockfile values placed in the URL', async () => {
-    const { resolveRegistry } = await import('../../src/registry/client.ts')
+    const { resolveOnline } = await import('../../src/registry/client.ts')
     const urls: string[] = []
     await withFetch(
       async (input: unknown) => {
@@ -345,7 +350,7 @@ describe('registry requests', () => {
         return { ok: false, status: 404 }
       },
       async () => {
-        await resolveRegistry([{ name: '@a/b/../c', version: '../../x?y=1' }], online)
+        await resolveOnline([{ name: '@a/b/../c', version: '../../x?y=1' }], online)
       }
     )
     assert.ok(

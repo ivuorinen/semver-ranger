@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseNpmLockfile } from '../../src/parsers/npm.ts'
+import { npmInstallSets, parseNpmLockfile } from '../../src/parsers/npm.ts'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 const fixturesDir = join(currentDir, '../fixtures')
@@ -90,6 +90,84 @@ describe('parseNpmLockfile root validation', () => {
       )
     })
   }
+})
+
+describe('parseNpmLockfile constraint fields', () => {
+  const lockWith = (entry: object): string =>
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: { '': { name: 'root' }, 'node_modules/old': { version: '1.0.0', ...entry } }
+    })
+
+  // Regression: an `engines` string or a `peerDependencies` array, as old
+  // manifests declare them, was dropped, so the package was left out of the
+  // ranges it constrains with nothing to say so.
+  it('reads engines and peerDependencies given as a string or an array', () => {
+    const [pkg] = parseNpmLockfile(
+      lockWith({ engines: 'node >= 0.4', peerDependencies: ['x@^1', 'y'] })
+    )
+    assert.ok(typeof pkg !== 'undefined')
+    assert.deepStrictEqual(pkg.engines, { node: '>= 0.4' })
+    assert.deepStrictEqual(pkg.peerDependencies, { x: '^1', y: '*' })
+  })
+
+  it('refuses a constraint field that cannot be read, naming the entry', () => {
+    assert.throws(() => parseNpmLockfile(lockWith({ engines: ['node >=0.4', 7] })), {
+      message:
+        'unrecognised package-lock.json: entry "node_modules/old": ' +
+        '"engines" has an entry that is not a string'
+    })
+  })
+})
+
+describe('parseNpmLockfile entry validation', () => {
+  const v3 = (entry: unknown): unknown => ({
+    lockfileVersion: 3,
+    packages: { 'node_modules/a': entry }
+  })
+  const v1 = (dependencies: unknown): unknown => ({ lockfileVersion: 1, dependencies })
+
+  // Regression: entries were cast to their types unchecked. `"version": 1`
+  // reached the table and crashed it with a TypeError, a null entry crashed the
+  // parser, a v1 entry without a version became a package without one, a string
+  // `dependencies` was read as packages named "0", "1", ..., and a numeric
+  // `name` or `resolved` reached the registry lookup.
+  for (const [label, lock, message] of [
+    ['a numeric v3 version', v3({ version: 1 }), '"version" of "node_modules/a" is not a string'],
+    ['a null v3 entry', v3(null), 'entry "node_modules/a" is not an object'],
+    ['a numeric name', v3({ version: '1.0.0', name: 5 }), '"name" of "node_modules/a"'],
+    ['a numeric resolved', v3({ version: '1.0.0', resolved: 5 }), '"resolved" of "node_modules/a"'],
+    ['a packages list', { lockfileVersion: 3, packages: [] }, '"packages" is not an object'],
+    ['a null v1 entry', v1({ a: null }), 'entry "a" is not an object'],
+    ['a v1 entry without a version', v1({ a: {} }), '"version" of "a" is not a string'],
+    ['a string dependencies block', v1('x'), '"dependencies" is not an object'],
+    [
+      'a string nested dependencies block',
+      v1({ a: { version: '1.0.0', dependencies: 'x' } }),
+      '"dependencies" of "a" is not an object'
+    ],
+    // JSON.stringify escapes the newline, so the key cannot start a stderr line.
+    ['a key holding a newline', { lockfileVersion: 1, dependencies: { 'a\nb': 1 } }, '"a\\nb"']
+  ] as const) {
+    it(`refuses ${label} with a message, not a TypeError`, () => {
+      const content = JSON.stringify(lock)
+      for (const parse of [parseNpmLockfile, npmInstallSets]) {
+        assert.throws(
+          () => parse(content),
+          (err: unknown) =>
+            err instanceof Error &&
+            !(err instanceof TypeError) &&
+            err.message.startsWith('unrecognised package-lock.json: ') &&
+            err.message.includes(message)
+        )
+      }
+    })
+  }
+
+  it('skips a v3 entry without a version, as npm writes for links', () => {
+    const lock = v3({ resolved: 'packages/a', link: true })
+    assert.deepStrictEqual(parseNpmLockfile(JSON.stringify(lock)), [])
+  })
 })
 
 describe('parseNpmLockfile version validation', () => {

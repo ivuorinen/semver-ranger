@@ -1,3 +1,10 @@
+import {
+  constraintFields,
+  expectRecord,
+  expectString,
+  isRecord,
+  optionalString
+} from '../guards.ts'
 import type { Package } from '../types.ts'
 import type { InstallSets } from './reach.ts'
 
@@ -18,30 +25,17 @@ const REGISTRY_TARBALL =
 // only ever a whole segment; a key with no name after its last `/` matches nothing.
 const FOLDER_PREFIX = /^.*?(?:^|\/)(?=@[^/]+\/[^/]+$|[^/]+$)/u
 
-interface NpmLockV1Entry {
-  version: string
-  dev?: boolean
-  dependencies?: Record<string, NpmLockV1Entry>
-}
+const LOCK = 'unrecognised package-lock.json:'
 
-interface NpmLockV2Entry {
-  version?: string
-  name?: string
-  resolved?: string
-  dev?: boolean
-  engines?: Record<string, string>
-  peerDependencies?: Record<string, string>
-}
-
-interface NpmLock {
-  lockfileVersion?: unknown
-  packages?: Record<string, NpmLockV2Entry>
-  dependencies?: Record<string, NpmLockV1Entry>
-}
-
+/**
+ * One installed copy, read from an entry whose fields have been checked. The
+ * entries themselves stay `unknown` until then: typed as npm writes them, a
+ * cast claimed checks that never ran, and junk values crashed later stages.
+ */
 interface LockEntry {
   pkg: Package
-  dev: boolean | undefined
+  /** npm marked the entry as reached only through dev dependencies */
+  dev: boolean
 }
 
 /**
@@ -59,26 +53,28 @@ function installName(key: string): string {
  * A key with no `node_modules/` segment is a workspace member, which would
  * otherwise be named after its directory and fail every registry lookup. npm
  * records an alias's real package in `name`, and that is the name the registry
- * knows; the installed name is kept for reading node_modules.
+ * knows; the installed name is kept for reading node_modules. A `name` or
+ * `resolved` that is not a string stops the run before any lookup, so it never
+ * reaches a registry.
  * @param {string} key The entry's key in `packages`.
- * @param {NpmLockV2Entry} entry The lockfile entry.
+ * @param {Record<string, unknown>} entry The lockfile entry.
  * @param {string} version The entry's version.
  * @returns {Package} The parsed package.
+ * @throws {Error} If `name` or `resolved` is present and not a string, or a
+ * constraint field cannot be read (see constraintFields).
  */
-function v2Package(key: string, entry: NpmLockV2Entry, version: string): Package {
-  const metadata = {
-    version,
-    engines: entry.engines,
-    peerDependencies: entry.peerDependencies,
-    hasMetadata: true
-  }
+function v2Package(key: string, entry: Record<string, unknown>, version: string): Package {
+  const at = JSON.stringify(key)
+  const recorded = optionalString(entry.name, `${LOCK} "name" of ${at} is not a string`)
+  const resolved = optionalString(entry.resolved, `${LOCK} "resolved" of ${at} is not a string`)
+  const constraints = constraintFields(entry, `${LOCK} entry ${at}`)
+  const metadata = { version, ...constraints, hasMetadata: true as const }
   if (!key.includes(NODE_MODULES)) {
-    return { name: entry.name ?? key.replace(FOLDER_PREFIX, ''), unpublished: true, ...metadata }
+    return { name: recorded ?? key.replace(FOLDER_PREFIX, ''), unpublished: true, ...metadata }
   }
   const installed = installName(key)
-  const name = entry.name ?? installed
-  const fromRegistry =
-    typeof entry.resolved === 'undefined' || REGISTRY_TARBALL.test(entry.resolved)
+  const name = recorded ?? installed
+  const fromRegistry = typeof resolved === 'undefined' || REGISTRY_TARBALL.test(resolved)
   return {
     name,
     ...(name !== installed && { alias: installed }),
@@ -90,11 +86,11 @@ function v2Package(key: string, entry: NpmLockV2Entry, version: string): Package
 /**
  * Builds a Package from a v1 entry.
  * @param {string} installed The name the package is installed under.
- * @param {NpmLockV1Entry} dep The lockfile entry.
+ * @param {string} recorded The entry's `version` field.
  * @returns {Package} The parsed package.
  */
-function v1Package(installed: string, dep: NpmLockV1Entry): Package {
-  const [, name = installed, version = dep.version] = V1_ALIAS.exec(dep.version) ?? []
+function v1Package(installed: string, recorded: string): Package {
+  const [, name = installed, version = recorded] = V1_ALIAS.exec(recorded) ?? []
   return {
     name,
     version,
@@ -107,29 +103,58 @@ function v1Package(installed: string, dep: NpmLockV1Entry): Package {
  * Lists a v1 tree, including versions nested under each entry.
  *
  * Only the top level used to be read, so every non-hoisted version, usually the
- * older and more restrictive one, was missing from the analysis.
- * @param {Record<string, NpmLockV1Entry> | undefined} deps One level of the tree.
+ * older and more restrictive one, was missing from the analysis. Every v1 entry
+ * has a version: without one, the entry became a package with no version.
+ * @param {unknown} deps One level of the tree, absent at a leaf.
+ * @param {string} block The level's field, as an error message names it.
  * @returns {LockEntry[]} Every entry at this level and below.
+ * @throws {Error} If a level or an entry is not an object, or a version is not a string.
  */
-function v1Entries(deps: Record<string, NpmLockV1Entry> | undefined): LockEntry[] {
-  return Object.entries(deps ?? {}).flatMap(([installed, dep]) => [
-    { pkg: v1Package(installed, dep), dev: dep.dev },
-    ...v1Entries(dep.dependencies)
-  ])
+function v1Entries(deps: unknown, block: string): LockEntry[] {
+  const level = expectRecord(deps ?? {}, `${LOCK} ${block} is not an object`)
+  return Object.entries(level).flatMap(([installed, value]) => {
+    const at = JSON.stringify(installed)
+    const dep = expectRecord(value, `${LOCK} entry ${at} is not an object`)
+    const version = expectString(dep.version, `${LOCK} "version" of ${at} is not a string`)
+    return [
+      { pkg: v1Package(installed, version), dev: dep.dev === true },
+      ...v1Entries(dep.dependencies, `"dependencies" of ${at}`)
+    ]
+  })
 }
 
 /**
- * Lists every installed entry of a lockfile, including repeated copies.
- * @param {NpmLock} lock The parsed lockfile.
- * @returns {LockEntry[]} The lockfile's entries.
+ * Lists a v2/v3 `packages` block. The root entry describes the project itself,
+ * and an entry without a version is a link, which npm also lists under the
+ * target's own key; both are skipped.
+ * @param {unknown} packages The `packages` block.
+ * @returns {LockEntry[]} The block's entries.
+ * @throws {Error} If the block or an entry is not an object, or an identity field
+ * is present and not a string.
  */
-function lockEntries(lock: NpmLock): LockEntry[] {
-  if (lock.lockfileVersion === 1) return v1Entries(lock.dependencies)
-  return Object.entries(lock.packages ?? {}).flatMap(([key, entry]) =>
-    key === '' || typeof entry.version === 'undefined'
-      ? []
-      : [{ pkg: v2Package(key, entry, entry.version), dev: entry.dev }]
-  )
+function v2Entries(packages: unknown): LockEntry[] {
+  const block = expectRecord(packages ?? {}, `${LOCK} "packages" is not an object`)
+  return Object.entries(block).flatMap(([key, value]) => {
+    if (key === '') return []
+    const at = JSON.stringify(key)
+    const entry = expectRecord(value, `${LOCK} entry ${at} is not an object`)
+    const version = optionalString(entry.version, `${LOCK} "version" of ${at} is not a string`)
+    if (typeof version === 'undefined') return []
+    return [{ pkg: v2Package(key, entry, version), dev: entry.dev === true }]
+  })
+}
+
+/**
+ * Lists every installed entry of a lockfile, including repeated copies. Keys
+ * reach error messages through JSON.stringify, so a newline or escape sequence
+ * in one cannot start a line or restyle the terminal.
+ * @param {Record<string, unknown>} lock The parsed lockfile.
+ * @returns {LockEntry[]} The lockfile's entries.
+ * @throws {Error} If an entry or a block does not have the shape npm writes.
+ */
+function lockEntries(lock: Record<string, unknown>): LockEntry[] {
+  if (lock.lockfileVersion === 1) return v1Entries(lock.dependencies, '"dependencies"')
+  return v2Entries(lock.packages)
 }
 
 /**
@@ -139,12 +164,12 @@ function lockEntries(lock: NpmLock): LockEntry[] {
  * programming error with a stack trace instead of naming the problem; the pnpm
  * and Yarn Berry parsers already refused a root that is not a mapping.
  * @param {string} content The raw JSON string content of the lockfile.
- * @returns {NpmLock} The parsed lockfile.
+ * @returns {Record<string, unknown>} The parsed lockfile.
  * @throws {Error} If the content is not JSON or its root is not an object.
  */
-function readLock(content: string): NpmLock {
+function readLock(content: string): Record<string, unknown> {
   const lock: unknown = JSON.parse(content)
-  if (typeof lock !== 'object' || lock === null || Array.isArray(lock)) {
+  if (!isRecord(lock)) {
     throw new Error('unrecognised package-lock.json: expected an object')
   }
   return lock
@@ -164,8 +189,8 @@ function readLock(content: string): NpmLock {
  * doubled their rows and could blame the wrong package for a conflict.
  * @param {string} content The raw JSON string content of the lockfile.
  * @returns {Package[]} Array of parsed packages with version and engine info.
- * @throws {Error} If the root is not an object, or lockfileVersion is missing,
- * non-numeric, or unsupported.
+ * @throws {Error} If the root is not an object, lockfileVersion is missing,
+ * non-numeric, or unsupported, or an entry does not have the shape npm writes.
  */
 export function parseNpmLockfile(content: string): Package[] {
   const lock = readLock(content)
@@ -196,12 +221,13 @@ export function parseNpmLockfile(content: string): Package[] {
  * workspaces, peers and nested copies, so there is nothing to work out here.
  * @param {string} content The raw JSON string content of the lockfile.
  * @returns {InstallSets} What production and dev installs bring in.
- * @throws {Error} If the content is not JSON or its root is not an object.
+ * @throws {Error} If the content is not JSON, its root is not an object, or an
+ * entry does not have the shape npm writes.
  */
 export function npmInstallSets(content: string): InstallSets {
   const sets: InstallSets = { production: new Set(), dev: new Set() }
   for (const { pkg, dev } of lockEntries(readLock(content))) {
-    const set = dev === true ? sets.dev : sets.production
+    const set = dev ? sets.dev : sets.production
     set.add(`${pkg.name}@${pkg.version}`)
   }
   return sets

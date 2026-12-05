@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
+import { constraintFields, expectRecord, isRecord, optionalString } from '../guards.ts'
 import type { Package, PackageDeps } from '../types.ts'
 import { requiredManifest } from './detect.ts'
 import { reach, type InstallSets, type LockNode } from './reach.ts'
@@ -27,11 +28,17 @@ function fromRegistry(range: string): boolean {
   return NPM_SOURCE.test(range.slice(range.indexOf('@', PATCH_PROTOCOL.length + 1) + 1))
 }
 
+const BERRY = 'Failed to parse yarn berry lockfile:'
+
+/**
+ * A lockfile entry with the fields that name a package checked. The rest stay
+ * `unknown`: typed as Yarn writes them, a cast claimed checks that never ran.
+ */
 interface YarnBerryEntry {
-  version?: string
-  resolution?: string
-  dependencies?: Record<string, string>
-  peerDependencies?: Record<string, string>
+  version: string | undefined
+  resolution: string | undefined
+  dependencies: unknown
+  peerDependencies: unknown
 }
 
 interface Descriptor {
@@ -50,17 +57,34 @@ interface Dependency {
  * Reads the entries of a Yarn Berry lockfile, which is plain YAML.
  *
  * The failsafe schema keeps every scalar a string: yarn writes `react: 18`
- * unquoted, and that is a semver range, not the number 18.
+ * unquoted, and that is a semver range, not the number 18. Every top-level
+ * value is a mapping, `__metadata` included: a scalar entry had no version and
+ * was dropped without a word. Keys reach error messages through JSON.stringify,
+ * so a newline in one cannot start a line of output.
  * @param {string} content The raw string content of the yarn.lock file.
- * @returns {Record<string, YarnBerryEntry>} Lockfile entries by key; empty for an empty file.
- * @throws {Error} If the content is not valid YAML or its root is not a mapping.
+ * @returns {[string, YarnBerryEntry][]} Lockfile entries with their keys; none for an empty file.
+ * @throws {Error} If the content is not valid YAML, its root or an entry is not a
+ * mapping, or a version or resolution is present and not a string.
  */
-function parseBerryEntries(content: string): Record<string, YarnBerryEntry> {
+function parseBerryEntries(content: string): [string, YarnBerryEntry][] {
   const parsed: unknown = parseYaml(content, { schema: 'failsafe', uniqueKeys: false }) ?? {}
-  if (typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Failed to parse yarn berry lockfile: expected a mapping')
-  }
-  return parsed as Record<string, YarnBerryEntry>
+  if (!isRecord(parsed)) throw new Error(`${BERRY} expected a mapping`)
+  return Object.entries(parsed).map(([key, value]) => {
+    const at = JSON.stringify(key)
+    const entry = expectRecord(value, `${BERRY} entry ${at} is not a mapping`)
+    return [
+      key,
+      {
+        version: optionalString(entry.version, `${BERRY} "version" of ${at} is not a string`),
+        resolution: optionalString(
+          entry.resolution,
+          `${BERRY} "resolution" of ${at} is not a string`
+        ),
+        dependencies: entry.dependencies,
+        peerDependencies: entry.peerDependencies
+      }
+    ]
+  })
 }
 
 /**
@@ -102,14 +126,13 @@ function resolutionOf(entry: YarnBerryEntry, first: Descriptor): Descriptor {
  * may be an alias the registry does not know.
  * @param {string} content The raw string content of the yarn.lock file.
  * @returns {Package[]} Array of parsed packages with name and version.
+ * @throws {Error} If the lockfile is not valid YAML or an entry has the wrong shape.
  */
 export function parseYarnBerryLockfile(content: string): Package[] {
-  const parsed = parseBerryEntries(content)
-
   const seen = new Set<string>()
   const result: Package[] = []
 
-  for (const [key, entry] of Object.entries(parsed)) {
+  for (const [key, entry] of parseBerryEntries(content)) {
     const descriptors = parseDescriptors(key)
     const [first] = descriptors
     if (typeof first === 'undefined' || first.range.startsWith(WORKSPACE_PROTOCOL)) continue
@@ -127,7 +150,10 @@ export function parseYarnBerryLockfile(content: string): Package[] {
     result.push({
       name,
       version,
-      peerDependencies: entry.peerDependencies,
+      ...constraintFields(
+        { peerDependencies: entry.peerDependencies },
+        `${BERRY} entry ${JSON.stringify(key)}`
+      ),
       ...(aliased && { alias: first.name }),
       ...(!fromRegistry(range) && { unpublished: true })
     })
@@ -206,7 +232,8 @@ function splitWorkspaceDeps(
  * @param {string} content The raw string content of the yarn.lock file.
  * @param {string} projectDir Directory holding the root package.json.
  * @returns {InstallSets} What production and dev installs bring in.
- * @throws {Error} If a workspace member's package.json cannot be read or parsed.
+ * @throws {Error} If an entry has the wrong shape, or a workspace member's
+ * package.json cannot be read or parsed.
  */
 export function yarnBerryInstallSets(content: string, projectDir: string): InstallSets {
   const nodes = new Map<string, LockNode>()
@@ -215,7 +242,7 @@ export function yarnBerryInstallSets(content: string, projectDir: string): Insta
   const productionRoots: Dependency[] = []
   const devRoots: Dependency[] = []
 
-  for (const [key, entry] of Object.entries(parseBerryEntries(content))) {
+  for (const [key, entry] of parseBerryEntries(content)) {
     const descriptors = parseDescriptors(key)
     const [first] = descriptors
     if (typeof first === 'undefined') continue

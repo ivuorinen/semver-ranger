@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after } from 'node:test'
+import type { Failure } from '../../src/registry/client.ts'
 
 // Keep the developer's npm configuration, registry cache and any project .npmrc
 // out of these tests. npm reads its variables in any case, and sets some itself
@@ -18,8 +19,9 @@ process.env[GLOBALCONFIG_ENV] = '/nonexistent/npmrc'
 const cacheRoot = mkdtempSync(join(tmpdir(), 'semver-ranger-client-'))
 process.env.XDG_CACHE_HOME = cacheRoot
 // The cache directory holds no .npmrc, so it doubles as a bare project.
-export const online = { offline: false, projectDir: cacheRoot }
-export const offline = { offline: true, projectDir: cacheRoot }
+export const online = { projectDir: cacheRoot }
+/** The project directory offline tests resolve against: the shared cache root */
+export const offlineDir = cacheRoot
 
 after(() => {
   rmSync(cacheRoot, { recursive: true, force: true })
@@ -30,11 +32,15 @@ type FetchFn = (input: string | URL | Request, init?: RequestInit) => Promise<Re
 /**
  * Formats failures as the CLI's warning does, so expectations stay exact and
  * readable while each field still has to be right for a label to match.
- * @param {{name: string, version: string, reason: string}[]} failures Failures to format.
- * @returns {string[]} One `name@version (reason)` per failure.
+ * @param {Failure[]} failures Failures to format.
+ * @returns {string[]} One `name@version (reason)` per failure, `name@latest` for a
+ * latest lookup.
  */
-export function labels(failures: { name: string; version: string; reason: string }[]): string[] {
-  return failures.map(({ name, version, reason }) => `${name}@${version} (${reason})`)
+export function labels(failures: Failure[]): string[] {
+  return failures.map(failure => {
+    const at = failure.lookup === 'latest' ? 'latest' : failure.version
+    return `${failure.name}@${at} (${failure.reason})`
+  })
 }
 
 /**

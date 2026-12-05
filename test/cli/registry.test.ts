@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import type { RequestListener } from 'node:http'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -162,29 +162,33 @@ describe('registry stage', () => {
     assert.match(result.stderr, /Fetching registry data\.\.\. 0\/0\n/u)
   })
 
-  it('closes the progress line and keeps fetched data when a lookup throws', async () => {
+  // A lookup that throws is a bug the parsers now rule out: a lockfile name that is
+  // not a string is refused before the registry pass, and requests.test.ts covers
+  // the workers' handling with one injected directly.
+  it('closes the progress line when the registry pass throws', async () => {
+    const dir = project({ 'package-lock.json': ONE_PACKAGE })
+    // An unreadable .npmrc stops the run rather than send scoped names to the
+    // default registry.
+    mkdirSync(join(dir, '.npmrc'))
+    const result = await run(dir, [], {}, [TERMINAL])
+    assert.strictEqual(result.code, 1)
+    assert.match(result.stderr, /✖\S* Fetching registry data\n/u)
+    assert.match(result.stderr, /Error: cannot read \S*\.npmrc/u)
+  })
+
+  it('keeps fetched data when the run fails after the registry pass', async () => {
     await withRegistry(found, async url => {
-      const packages = Object.fromEntries(
-        [0, 1, 2, 3].map(i => [`node_modules/p${i}`, { version: '1.0.0' }])
-      )
-      // The fifth package starts only when a worker frees up, so one has been fetched,
-      // whichever of the four it was.
+      // Yarn classic filters dev packages after the lookups, and a workspaces
+      // field that is not a list of patterns fails that filter.
       const dir = project({
-        'package-lock.json': lockfile({
-          ...packages,
-          'node_modules/bad': { version: '1.0.0', name: 123 }
-        })
+        'yarn.lock': 'a@^1:\n  version "1.0.0"\n',
+        'package.json': JSON.stringify({ dependencies: { a: '^1' }, workspaces: 'packages/*' })
       })
-      const result = await run(dir, [], { [REGISTRY_ENV]: url }, [TERMINAL])
+      const result = await run(dir, ['--no-dev'], { [REGISTRY_ENV]: url })
       assert.strictEqual(result.code, 1)
-      assert.match(result.stderr, /✖\S* Fetching registry data\n/u)
-      assert.match(result.stderr, /Error: /u)
-      const saved = readFileSync(join(dir, '.cache/semver-ranger/versions.json'), 'utf8')
-      const keys = JSON.parse(saved) as object
-      assert.ok(
-        [0, 1, 2, 3].some(i => `${url}|p${i}@1.0.0` in keys),
-        saved
-      )
+      assert.match(result.stderr, /Error: --no-dev cannot read the workspaces field/u)
+      const saved = readFileSync(join(dir, '.cache/semver-ranger/versions-2.json'), 'utf8')
+      assert.ok(`${url}|a@1.0.0` in (JSON.parse(saved) as object), saved)
     })
   })
 
@@ -211,7 +215,7 @@ describe('registry stage', () => {
         return parseJson(result.stdout).targets.find(target => target.name === 'node')
       }
       const cold = await node()
-      assert.strictEqual(cold?.intersection, '>=14.0.0')
+      assert.deepStrictEqual(cold?.installed.verdict, { kind: 'range', range: '>=14.0.0' })
       assert.deepStrictEqual(await node(), cold)
     })
   })
@@ -255,7 +259,7 @@ describe('registry stage', () => {
       } finally {
         child.kill()
       }
-      const saved = readFileSync(join(dir, '.cache/semver-ranger/versions.json'), 'utf8')
+      const saved = readFileSync(join(dir, '.cache/semver-ranger/versions-2.json'), 'utf8')
       assert.ok(`${url}|p0@1.0.0` in (JSON.parse(saved) as object), saved)
     })
   })
@@ -289,8 +293,8 @@ describe('registry stage', () => {
       /so 1 package\(s\) were not looked up\. Re-run when it is reachable, or pass --offline\./u
     )
     assert.match(result.stderr, /22 registry lookup\(s\) failed/u)
-    const { unresolved, skipped } = parseJson(result.stdout)
-    assert.deepStrictEqual([unresolved.length, skipped], [22, 1])
+    const { unresolved, registry } = parseJson(result.stdout)
+    assert.deepStrictEqual([unresolved.length, registry], [22, { mode: 'online', skipped: 1 }])
   })
 
   it('does not mention skipped packages when the registry answered', async () => {

@@ -1,4 +1,5 @@
 import { parseAllDocuments } from 'yaml'
+import { constraintFields, expectRecord, isRecord, optionalString } from '../guards.ts'
 import type { Package, NameVersion } from '../types.ts'
 import { reach, type InstallSets, type LockNode } from './reach.ts'
 
@@ -19,17 +20,12 @@ interface PnpmDependencyBlocks {
   devDependencies?: PnpmDependencies
 }
 
-interface PnpmPackageEntry extends PnpmDependencyBlocks {
-  /** Written in v6 for a package keyed by its source rather than `name@version` */
-  name?: string
-  version?: string
-  engines?: Record<string, string>
-  peerDependencies?: Record<string, string>
-}
-
 interface LockPackage extends NameVersion {
-  /** The entry from the `packages` block, which holds engines and peers */
-  meta: PnpmPackageEntry
+  /**
+   * The entry from the `packages` block, which holds engines and peers. Only its
+   * shape is checked: constraintFields reads the constraints from it.
+   */
+  meta: Record<string, unknown>
   /** Installed from a git, tarball or directory source rather than a registry */
   unpublished: boolean
   /**
@@ -44,9 +40,15 @@ interface PnpmLock extends PnpmDependencyBlocks {
   lockfileVersion?: string | number
   /** Absent from a v6 file outside a workspace, which has the root's blocks at the top */
   importers?: Record<string, PnpmDependencyBlocks>
-  packages?: Record<string, PnpmPackageEntry | null>
-  snapshots?: Record<string, PnpmPackageEntry | null>
+  /**
+   * Entries are checked where they are read. Typed as pnpm writes them, a cast
+   * claimed a check that never ran: `version: 2` crashed the output table.
+   */
+  packages?: Record<string, unknown>
+  snapshots?: Record<string, unknown>
 }
+
+const LOCK = 'unrecognised pnpm-lock.yaml:'
 
 let lastRead: { content: string; lock: PnpmLock } | undefined
 
@@ -77,7 +79,7 @@ function readLock(content: string): PnpmLock {
   const [error] = documents.flatMap(document => document.errors)
   if (typeof error !== 'undefined') throw error
   const parsed: unknown = documents.at(-1)?.toJS()
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     throw new Error('unrecognised pnpm-lock.yaml: expected a mapping')
   }
   const lock = parsed as PnpmLock
@@ -121,24 +123,32 @@ function stripPeerSuffix(key: string): string {
  * the real one in the entry. The URL was shown as the version, and node_modules
  * could never match it. `unpublished` still follows the key: decided from the
  * entry's `7.0.0`, a git package would be looked up on the public registry.
+ *
+ * A `version` that is not a string stops the run: `version: 2` reached the
+ * output table and crashed it with a TypeError.
  * @param {string} stripped The key without its peer-resolution suffix.
- * @param {PnpmPackageEntry} meta The key's entry in the `packages` block.
+ * @param {Record<string, unknown>} meta The key's entry in the `packages` block.
  * @returns {Omit<LockPackage, 'meta' | 'described'> | null} The package, or null
  * for a key naming none.
+ * @throws {Error} If `version` is present and not a string.
  */
 function identify(
   stripped: string,
-  meta: PnpmPackageEntry
+  meta: Record<string, unknown>
 ): Omit<LockPackage, 'meta' | 'described'> | null {
+  const version = optionalString(
+    meta.version,
+    `${LOCK} "version" of ${JSON.stringify(stripped)} is not a string`
+  )
   if (typeof meta.name === 'string') {
-    return { name: meta.name, version: meta.version ?? stripped, unpublished: true }
+    return { name: meta.name, version: version ?? stripped, unpublished: true }
   }
   const match = V6_KEY.exec(stripped) ?? V9_KEY.exec(stripped)
   if (match === null) return null
   const [, name = '', keyVersion = ''] = match
   return {
     name,
-    version: meta.version ?? keyVersion,
+    version: version ?? keyVersion,
     unpublished: !REGISTRY_VERSION.test(keyVersion)
   }
 }
@@ -149,13 +159,18 @@ function identify(
  * Both readers go through here, so the walk's `name@version` matches the list.
  * v9 snapshot keys carry a peer-resolution suffix while the packages block never
  * does; v6 suffixes the packages key itself, hence the fallback to the full key.
+ * An empty entry is `null` in YAML and reads as one recording no constraints.
  * @param {string} key The raw key from the lockfile.
  * @param {PnpmLock['packages']} metaBlock The `packages` block.
  * @returns {LockPackage | null} The package, or null for a key naming none.
+ * @throws {Error} If the entry is not a mapping, or its version is not a string.
  */
 function readPackage(key: string, metaBlock: PnpmLock['packages'] = {}): LockPackage | null {
   const stripped = stripPeerSuffix(key)
-  const meta = metaBlock[stripped] ?? metaBlock[key] ?? {}
+  const meta = expectRecord(
+    metaBlock[stripped] ?? metaBlock[key] ?? {},
+    `${LOCK} entry ${JSON.stringify(stripped)} is not a mapping`
+  )
   const identity = identify(stripped, meta)
   if (identity === null) return null
   const described = Object.hasOwn(metaBlock, stripped) || Object.hasOwn(metaBlock, key)
@@ -166,7 +181,8 @@ function readPackage(key: string, metaBlock: PnpmLock['packages'] = {}): LockPac
  * Parses a pnpm lockfile (v6 or v9) and returns a list of packages.
  * @param {string} content The raw YAML string content of the pnpm-lock.yaml file.
  * @returns {Package[]} Array of parsed packages with version and engine info.
- * @throws {Error} If the lockfile is malformed or older than version 6.
+ * @throws {Error} If the lockfile is malformed, older than version 6, or has an
+ * entry or version of the wrong type, or a constraint field that cannot be read.
  */
 export function parsePnpmLockfile(content: string): Package[] {
   const lock = readLock(content)
@@ -187,9 +203,8 @@ export function parsePnpmLockfile(content: string): Package[] {
     result.push({
       name,
       version,
-      engines: meta.engines,
-      peerDependencies: meta.peerDependencies,
-      hasMetadata: described,
+      ...constraintFields(meta, `${LOCK} entry ${JSON.stringify(dedupKey)}`),
+      ...(described && { hasMetadata: true }),
       ...(unpublished && { unpublished: true })
     })
   }
@@ -227,7 +242,8 @@ function nodeKeys(deps: PnpmDependencies | undefined, block: Record<string, unkn
  * project's own dependency types, so package.json is not needed.
  * @param {string} content The raw YAML string content of the lockfile.
  * @returns {InstallSets} What production and dev installs bring in.
- * @throws {Error} If the lockfile is malformed or older than version 6.
+ * @throws {Error} If the lockfile is malformed, older than version 6, or has an
+ * entry or version of the wrong type.
  */
 export function pnpmInstallSets(content: string): InstallSets {
   const lock = readLock(content)
@@ -238,10 +254,11 @@ export function pnpmInstallSets(content: string): InstallSets {
   ]
 
   const nodes = new Map<string, LockNode>()
-  for (const [key, entry] of Object.entries(block)) {
+  for (const [key, value] of Object.entries(block)) {
     const parsed = readPackage(key, lock.packages)
     if (parsed === null) continue
-    nodes.set(key, { id: `${parsed.name}@${parsed.version}`, deps: runtimeKeys(entry ?? {}) })
+    const entry = expectRecord(value ?? {}, `${LOCK} entry ${JSON.stringify(key)} is not a mapping`)
+    nodes.set(key, { id: `${parsed.name}@${parsed.version}`, deps: runtimeKeys(entry) })
   }
 
   const importers = Object.values(lock.importers ?? { '.': lock })

@@ -6,12 +6,14 @@ import { inspect, parseArgs } from 'node:util'
 import { createRequire } from 'node:module'
 
 import { detectLockfile, lockfileAt, readProjectManifest } from './parsers/detect.ts'
-import { parseNpmLockfile } from './parsers/npm.ts'
-import { parseYarnClassicLockfile } from './parsers/yarn-classic.ts'
-import { parseYarnBerryLockfile } from './parsers/yarn-berry.ts'
-import { parsePnpmLockfile } from './parsers/pnpm.ts'
+import { FORMATS } from './parsers/index.ts'
 import { resolveLocal } from './registry/local.ts'
-import { resolveRegistry, type Failure } from './registry/client.ts'
+import {
+  resolveOffline,
+  resolveOnline,
+  type Failure,
+  type RegistryResult
+} from './registry/client.ts'
 import { filterDevPackages, filterReadsManifest, filtersAfterRegistry } from './graph/index.ts'
 import { analyzeEngines } from './analyzer/engines.ts'
 import { analyzePeers, detectPeerTargets } from './analyzer/peers.ts'
@@ -116,12 +118,12 @@ Exit codes: 0 success (conflicts included), 1 unrecoverable error,
 }
 
 /**
- * Resolves the lockfile path, type, and package manager from a positional arg or auto-detection.
+ * Resolves the lockfile path and type from a positional arg or auto-detection.
  * The file name is mapped by lockfileAt, which auto-detection uses too: with a
  * mapping of its own here, an explicit path and auto-detection could disagree.
  * @param {string} cwd Current working directory to search for lockfiles.
  * @param {string} [positional] Optional explicit lockfile path from CLI positional argument.
- * @returns {DetectedLockfile} Resolved lockfile info with path, type, and manager.
+ * @returns {DetectedLockfile} Resolved lockfile info with path and type.
  * @throws {Error} If the lockfile is not found, unrecognized, or no lockfile exists in cwd.
  */
 function resolveLockfile(cwd: string, positional?: string): DetectedLockfile {
@@ -199,7 +201,10 @@ function warnUnresolved(summary: string, failures: Failure[]): void {
   if (failures.length === 0) return
   const named = failures
     .slice(0, MAX_NAMED_FAILURES)
-    .map(failure => oneLine(`${idOf(failure)} (${failure.reason})`))
+    .map(failure => {
+      const id = failure.lookup === 'latest' ? `${failure.name}@latest` : idOf(failure)
+      return oneLine(`${id} (${failure.reason})`)
+    })
     .join(', ')
   const more = failures.length - MAX_NAMED_FAILURES
   report(`Warning: ${summary}; the reported ranges may be too permissive.`)
@@ -251,11 +256,8 @@ function flushOnSignal(signal: NodeJS.Signals, code: number): void {
 async function main(): Promise<void> {
   flushOnSignal('SIGINT', 130)
   flushOnSignal('SIGTERM', 143)
-  const {
-    path: lockfilePath,
-    type: lockfileType,
-    manager
-  } = resolveLockfile(process.cwd(), positionals[0])
+  const { path: lockfilePath, type: lockfileType } = resolveLockfile(process.cwd(), positionals[0])
+  const { manager, parse } = FORMATS[lockfileType]
 
   const projectDir = dirname(lockfilePath)
   const lockfileBase = basename(lockfilePath)
@@ -264,15 +266,7 @@ async function main(): Promise<void> {
   let packages: Package[]
   try {
     content = readFileSync(lockfilePath, 'utf8')
-    if (lockfileType === 'npm') {
-      packages = parseNpmLockfile(content)
-    } else if (lockfileType === 'yarn-classic') {
-      packages = parseYarnClassicLockfile(content)
-    } else if (lockfileType === 'yarn-berry') {
-      packages = parseYarnBerryLockfile(content)
-    } else {
-      packages = parsePnpmLockfile(content)
-    }
+    packages = parse(content)
   } catch (err: unknown) {
     parseSpinner.fail(`Parsing ${lockfileBase}`)
     throw new Error(`could not read ${lockfilePath}: ${(err as Error).message}`, { cause: err })
@@ -281,8 +275,12 @@ async function main(): Promise<void> {
 
   // Pass 1: local node_modules
   const localSpinner = createPhaseSpinner('Reading local packages')
-  packages = resolveLocal(packages, projectDir)
+  const local = resolveLocal(packages, projectDir)
+  packages = local.packages
   localSpinner.succeed('Reading local packages')
+  for (const { file, error } of local.ignored) {
+    report(`Warning: ignoring ${oneLine(`${file}: ${error}`)}`)
+  }
 
   const manifest = readProjectManifest(projectDir)
 
@@ -290,28 +288,25 @@ async function main(): Promise<void> {
   // reads package.json, carrying on without it would label an unfiltered result
   // as production-only.
   const filterAfterRegistry = filtersAfterRegistry(lockfileType)
-  if (values['no-dev'] === true && manifest.deps === null && filterReadsManifest(lockfileType)) {
-    const reason = manifest.error === null ? '' : `: ${oneLine(manifest.error)}`
+  if (values['no-dev'] === true && manifest.kind !== 'found' && filterReadsManifest(lockfileType)) {
+    const reason = manifest.kind === 'unusable' ? `: ${oneLine(manifest.error)}` : ''
     throw new Error(`--no-dev needs a readable package.json in ${projectDir}${reason}`)
   }
-  if (manifest.error !== null) {
+  if (manifest.kind === 'unusable') {
     report(`Warning: skipping peer detection, package.json is unusable: ${oneLine(manifest.error)}`)
   }
   if (values['no-dev'] === true && !filterAfterRegistry) {
     packages = filterDevPackages(packages, projectDir, content, lockfileType)
   }
 
-  // Pass 2: registry (skipped if --offline)
-  let failures: Failure[]
-  let skipped: Package[] = []
-  let latestUncached: Package[] = []
+  // Pass 2: registry (only the cache with --offline)
+  let registry: RegistryResult
   if (values.offline !== true) {
     warnIfProxyIgnored()
     const progress = createBatchProgress('Fetching registry data', packages.length)
     let lastProgressText = ''
     try {
-      const resolved = await resolveRegistry(packages, {
-        offline: false,
+      registry = await resolveOnline(packages, {
         projectDir,
         onProgress(completed, total, cached) {
           lastProgressText = `Fetching registry data... ${completed}/${total}${
@@ -320,9 +315,6 @@ async function main(): Promise<void> {
           progress.update(lastProgressText)
         }
       })
-      packages = resolved.packages
-      failures = resolved.failures
-      skipped = resolved.skipped
       progress.succeed(
         lastProgressText || `Fetching registry data... ${packages.length}/${packages.length}`
       )
@@ -331,11 +323,9 @@ async function main(): Promise<void> {
       throw err
     }
   } else {
-    const resolved = await resolveRegistry(packages, { offline: true, projectDir })
-    packages = resolved.packages
-    failures = resolved.failures
-    latestUncached = resolved.latestUncached
+    registry = resolveOffline(packages, projectDir)
   }
+  packages = registry.packages
 
   if (values['no-dev'] === true && filterAfterRegistry) {
     packages = filterDevPackages(packages, projectDir, content, lockfileType)
@@ -348,39 +338,51 @@ async function main(): Promise<void> {
     const names = new Set(
       packages.filter(({ unpublished }) => unpublished !== true).map(({ name }) => name)
     )
-    failures = failures.filter(failure =>
-      failure.version === 'latest' ? names.has(failure.name) : kept.has(idOf(failure))
+    const isKept = (entry: { name: string; version: string }): boolean => kept.has(idOf(entry))
+    const failures = registry.failures.filter(failure =>
+      failure.lookup === 'latest' ? names.has(failure.name) : isKept(failure)
     )
-    skipped = skipped.filter(entry => kept.has(idOf(entry)))
-    latestUncached = latestUncached.filter(entry => kept.has(idOf(entry)))
+    registry =
+      registry.mode === 'online'
+        ? { ...registry, packages, failures, skipped: registry.skipped.filter(isKept) }
+        : {
+            ...registry,
+            packages,
+            failures,
+            latestUncached: registry.latestUncached.filter(isKept)
+          }
   }
+  const { failures } = registry
 
   // A dropped constraint can only widen the intersection, so unresolved
   // lookups make the reported range too permissive — never say so silently.
   warnUnresolved(
-    values.offline === true
+    registry.mode === 'offline'
       ? `${failures.length} package(s) have no metadata offline`
       : `${failures.length} registry lookup(s) failed`,
     failures
   )
-  if (skipped.length > 0) {
+  if (registry.mode === 'online' && registry.skipped.length > 0) {
     report(
-      `Warning: the registry stopped responding, so ${skipped.length} package(s) were not ` +
-        'looked up. Re-run when it is reachable, or pass --offline.'
+      `Warning: the registry stopped responding, so ${registry.skipped.length} package(s) ` +
+        'were not looked up. Re-run when it is reachable, or pass --offline.'
     )
   }
   // Offline, latest entries a day old have expired; the latest ranges then
   // looked complete, or said "no constraints found", when they were unknown.
-  if (latestUncached.length > 0) {
+  if (registry.mode === 'offline' && registry.latestUncached.length > 0) {
     report(
-      `Warning: latest data is not cached for ${latestUncached.length} package(s); ` +
+      `Warning: latest data is not cached for ${registry.latestUncached.length} package(s); ` +
         'the latest ranges are partial.'
     )
   }
 
   // Analyze
   const engineTargets = analyzeEngines(packages, manager)
-  const peerTargetNames = detectPeerTargets(manifest.deps, values.check)
+  const peerTargetNames = detectPeerTargets(
+    manifest.kind === 'found' ? manifest.deps : null,
+    values.check
+  )
   const peerTargets = analyzePeers(packages, peerTargetNames)
   const allTargets = [...engineTargets, ...peerTargets]
 
@@ -391,12 +393,16 @@ async function main(): Promise<void> {
 
   // Render. JSON carries every sign of an incomplete analysis as well: on stderr
   // alone, a script read one whose every lookup failed, or whose latest data had
-  // expired offline, as a clean result.
+  // expired offline, as a clean result. Each mode reports only the count it can
+  // have: top-level `skipped` and `latestUncached` admitted an offline run that
+  // skipped lookups.
   const analysis = {
     targets: allTargets,
     unresolved: failures,
-    skipped: skipped.length,
-    latestUncached: latestUncached.length
+    registry:
+      registry.mode === 'online'
+        ? { mode: registry.mode, skipped: registry.skipped.length }
+        : { mode: registry.mode, latestUncached: registry.latestUncached.length }
   }
   const output =
     values.json === true

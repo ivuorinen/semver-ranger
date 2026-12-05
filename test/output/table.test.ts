@@ -29,14 +29,12 @@ describe('renderOutput cost', () => {
     const target: AnalysisTarget = {
       name: 'node',
       source: 'engines',
-      ranges: packages.map(({ name, version }) => ({ package: name, version, range: '>=18' })),
-      intersection: '>=18.0.0',
-      conflicts: [],
-      latestRanges: [],
-      latestIntersection: null,
-      latestConflicts: [],
-      invalidRanges: [],
-      latestInvalidRanges: []
+      installed: {
+        ranges: packages.map(({ name, version }) => ({ package: name, version, range: '>=18' })),
+        verdict: { kind: 'range', range: '>=18.0.0' },
+        invalid: []
+      },
+      latest: { ranges: [], verdict: { kind: 'none' }, invalid: [] }
     }
     const lines = renderOutput([target], counted, 'package-lock.json', 'npm', false).split('\n')
     // The last package is still found, and a per-row scan would read ~count²/2 times.
@@ -52,17 +50,19 @@ describe('renderOutput', () => {
     {
       name: 'node',
       source: 'engines',
-      ranges: [
-        { package: 'express', version: '4.18.2', range: '>=14.0.0' },
-        { package: 'typescript', version: '5.0.4', range: '>=12.20' }
-      ],
-      intersection: '>=14.0.0',
-      conflicts: [],
-      latestRanges: [{ package: 'express', version: '5.0.0', range: '>=18.0.0' }],
-      latestIntersection: '>=18.0.0',
-      latestConflicts: [],
-      invalidRanges: [],
-      latestInvalidRanges: []
+      installed: {
+        ranges: [
+          { package: 'express', version: '4.18.2', range: '>=14.0.0' },
+          { package: 'typescript', version: '5.0.4', range: '>=12.20' }
+        ],
+        verdict: { kind: 'range', range: '>=14.0.0' },
+        invalid: []
+      },
+      latest: {
+        ranges: [{ package: 'express', version: '5.0.0', range: '>=18.0.0' }],
+        verdict: { kind: 'range', range: '>=18.0.0' },
+        invalid: []
+      }
     }
   ]
 
@@ -87,8 +87,13 @@ describe('renderOutput', () => {
     const conflicting: AnalysisTarget[] = [
       {
         ...targets[0],
-        intersection: null,
-        conflicts: [{ package: 'legacy-pkg', version: '1.0.0', range: '<18.0.0' }]
+        installed: {
+          ...targets[0].installed,
+          verdict: {
+            kind: 'conflict',
+            conflicts: [{ package: 'legacy-pkg', version: '1.0.0', range: '<18.0.0' }]
+          }
+        }
       }
     ]
     const output = renderOutput(conflicting, [], 'package-lock.json', 'npm', false)
@@ -102,14 +107,17 @@ describe('renderOutput', () => {
     )
   })
 
-  it('shows latestConflicts warning when latestConflicts exist', () => {
+  it('shows the latest conflict warning when the latest verdict is a conflict', () => {
     const conflictingLatest: AnalysisTarget[] = [
       {
         ...targets[0],
-        latestIntersection: null,
-        latestConflicts: [{ package: 'old-pkg', version: '2.0.0', range: '<20.0.0' }],
-        invalidRanges: [],
-        latestInvalidRanges: []
+        latest: {
+          ...targets[0].latest,
+          verdict: {
+            kind: 'conflict',
+            conflicts: [{ package: 'old-pkg', version: '2.0.0', range: '<20.0.0' }]
+          }
+        }
       }
     ]
     const output = renderOutput(conflictingLatest, [], 'package-lock.json', 'npm', false)
@@ -143,8 +151,11 @@ describe('renderOutput', () => {
   it('--all lists an unconstrained version of a package that has a constrained one', () => {
     const target: AnalysisTarget = {
       ...targets[0],
-      ranges: [{ package: 'debug', version: '4.3.4', range: '>=6.0' }],
-      latestRanges: []
+      installed: {
+        ...targets[0].installed,
+        ranges: [{ package: 'debug', version: '4.3.4', range: '>=6.0' }]
+      },
+      latest: { ...targets[0].latest, ranges: [] }
     }
     const allPkgs: Package[] = [
       { name: 'debug', version: '4.3.4' },
@@ -161,8 +172,11 @@ describe('renderOutput', () => {
   it('shows the latest version when that release declares no constraint', () => {
     const target: AnalysisTarget = {
       ...targets[0],
-      ranges: [{ package: 'foo', version: '1.0.0', range: '>=12' }],
-      latestRanges: []
+      installed: {
+        ...targets[0].installed,
+        ranges: [{ package: 'foo', version: '1.0.0', range: '>=12' }]
+      },
+      latest: { ...targets[0].latest, ranges: [] }
     }
     const packages: Package[] = [{ name: 'foo', version: '1.0.0', latest: { version: '3.0.0' } }]
     const lines = renderOutput([target], packages, 'package-lock.json', 'npm', false).split('\n')
@@ -174,14 +188,8 @@ describe('renderOutput', () => {
       {
         name: 'node',
         source: 'engines',
-        ranges: [],
-        intersection: null,
-        conflicts: [],
-        latestRanges: [],
-        latestIntersection: null,
-        latestConflicts: [],
-        invalidRanges: [],
-        latestInvalidRanges: []
+        installed: { ranges: [], verdict: { kind: 'none' }, invalid: [] },
+        latest: { ranges: [], verdict: { kind: 'none' }, invalid: [] }
       }
     ]
     const output = renderOutput(noConstraints, [], 'package-lock.json', 'npm', false)
@@ -194,14 +202,12 @@ describe('renderOutput', () => {
       {
         name: 'node',
         source: 'engines',
-        ranges: [],
-        intersection: null,
-        conflicts: [],
-        latestRanges: [{ package: 'express', version: '5.0.0', range: '>=18.0.0' }],
-        latestIntersection: '>=18.0.0',
-        latestConflicts: [],
-        invalidRanges: [],
-        latestInvalidRanges: []
+        installed: { ranges: [], verdict: { kind: 'none' }, invalid: [] },
+        latest: {
+          ranges: [{ package: 'express', version: '5.0.0', range: '>=18.0.0' }],
+          verdict: { kind: 'range', range: '>=18.0.0' },
+          invalid: []
+        }
       }
     ]
     const output = renderOutput(latestOnly, [], 'package-lock.json', 'npm', false)
@@ -222,14 +228,17 @@ describe('renderOutput', () => {
     assert.ok(!output.includes('All packages (no constraint declared)'))
   })
 
-  it('shows installed version in latestConflicts when package is in current ranges', () => {
+  it('shows installed version in the latest conflicts when package is in current ranges', () => {
     const withMatchingConflict: AnalysisTarget[] = [
       {
         ...targets[0],
-        latestIntersection: null,
-        latestConflicts: [{ package: 'express', version: '5.0.0', range: '>=20.0.0' }],
-        invalidRanges: [],
-        latestInvalidRanges: []
+        latest: {
+          ...targets[0].latest,
+          verdict: {
+            kind: 'conflict',
+            conflicts: [{ package: 'express', version: '5.0.0', range: '>=20.0.0' }]
+          }
+        }
       }
     ]
     const output = renderOutput(withMatchingConflict, [], 'package-lock.json', 'npm', false)
@@ -309,27 +318,34 @@ describe('renderOutput complete report', () => {
   const failing: AnalysisTarget = {
     name: 'node',
     source: 'engines',
-    ranges: [fullWidth, legacy],
-    intersection: null,
-    conflicts: [legacy],
-    latestRanges: [{ package: 'express', version: '5.0.0', range: '>=18' }],
-    latestIntersection: null,
-    latestConflicts: [{ package: 'express', version: '5.0.0', range: '<1' }],
-    // A word as wide as the column moves to its own line instead of being cut.
-    invalidRanges: [{ package: 'weird', version: '1.0.0', range: `>=1 ${'x'.repeat(22)}` }],
-    latestInvalidRanges: []
+    installed: {
+      ranges: [fullWidth, legacy],
+      verdict: { kind: 'conflict', conflicts: [legacy] },
+      // A word as wide as the column moves to its own line instead of being cut.
+      invalid: [{ package: 'weird', version: '1.0.0', range: `>=1 ${'x'.repeat(22)}` }]
+    },
+    latest: {
+      ranges: [{ package: 'express', version: '5.0.0', range: '>=18' }],
+      verdict: {
+        kind: 'conflict',
+        conflicts: [{ package: 'express', version: '5.0.0', range: '<1' }]
+      },
+      invalid: []
+    }
   }
   const passing: AnalysisTarget = {
     name: 'react',
     source: 'peerDependencies',
-    ranges: [free],
-    intersection: `${FULL_VALUE} <23`,
-    conflicts: [],
-    latestRanges: [{ ...free, version: '2.1.0' }],
-    latestIntersection: '^18',
-    latestConflicts: [],
-    invalidRanges: [],
-    latestInvalidRanges: []
+    installed: {
+      ranges: [free],
+      verdict: { kind: 'range', range: `${FULL_VALUE} <23` },
+      invalid: []
+    },
+    latest: {
+      ranges: [{ ...free, version: '2.1.0' }],
+      verdict: { kind: 'range', range: '^18' },
+      invalid: []
+    }
   }
   const packages: Package[] = [
     { name: 'express', version: '4.18.2', latest: { version: '5.0.0' } },
@@ -348,17 +364,19 @@ describe('renderOutput complete report', () => {
     const target: AnalysisTarget = {
       name: 'node',
       source: 'engines',
-      ranges: [
-        { package: 'a', version: '1.0.0', range: '>=18' },
-        { package: 'a', version: '2.0.0', range: '>=20' }
-      ],
-      intersection: '>=20.0.0',
-      conflicts: [],
-      latestRanges: [{ package: 'a', version: '3.0.0', range: '>=22' }],
-      latestIntersection: '>=22.0.0',
-      latestConflicts: [],
-      invalidRanges: [],
-      latestInvalidRanges: []
+      installed: {
+        ranges: [
+          { package: 'a', version: '1.0.0', range: '>=18' },
+          { package: 'a', version: '2.0.0', range: '>=20' }
+        ],
+        verdict: { kind: 'range', range: '>=20.0.0' },
+        invalid: []
+      },
+      latest: {
+        ranges: [{ package: 'a', version: '3.0.0', range: '>=22' }],
+        verdict: { kind: 'range', range: '>=22.0.0' },
+        invalid: []
+      }
     }
     const lines = renderOutput(
       [target],
@@ -412,14 +430,8 @@ describe('renderOutput layout', () => {
     const target: AnalysisTarget = {
       name: 'node',
       source: 'engines',
-      ranges: [entry],
-      intersection: range,
-      conflicts: [],
-      latestRanges: [entry],
-      latestIntersection: range,
-      latestConflicts: [],
-      invalidRanges: [],
-      latestInvalidRanges: []
+      installed: { ranges: [entry], verdict: { kind: 'range', range }, invalid: [] },
+      latest: { ranges: [entry], verdict: { kind: 'range', range }, invalid: [] }
     }
     return renderOutput([target], [], 'package-lock.json', 'npm', false).split('\n')
   }
@@ -467,14 +479,12 @@ describe('renderOutput unparseable ranges', () => {
     return {
       name: 'node',
       source: 'engines',
-      ranges: [{ package: 'weird-pkg', version: '1.0.0', range: 'current' }],
-      intersection: null,
-      conflicts: [],
-      invalidRanges: [{ package: 'weird-pkg', version: '1.0.0', range: 'current' }],
-      latestRanges: [],
-      latestIntersection: null,
-      latestConflicts: [],
-      latestInvalidRanges: []
+      installed: {
+        ranges: [{ package: 'weird-pkg', version: '1.0.0', range: 'current' }],
+        verdict: { kind: 'none' },
+        invalid: [{ package: 'weird-pkg', version: '1.0.0', range: 'current' }]
+      },
+      latest: { ranges: [], verdict: { kind: 'none' }, invalid: [] }
     }
   }
 
@@ -497,7 +507,8 @@ describe('renderOutput unparseable ranges', () => {
 
   it('counts unparseable ranges at the installed and latest versions together', () => {
     const entry = { package: 'old', version: '2.0.0', range: 'latest' }
-    const target = { ...invalidTarget(), latestInvalidRanges: [entry] }
+    const base = invalidTarget()
+    const target = { ...base, latest: { ...base.latest, invalid: [entry] } }
     const output = renderOutput([target], [], 'package-lock.json', 'npm', false)
     assert.ok(output.includes('Unparseable ranges (2 package(s), excluded from analysis):'))
     assert.ok(output.includes('⚠  old'))
@@ -505,17 +516,15 @@ describe('renderOutput unparseable ranges', () => {
 })
 
 describe('renderOutput with hostile or degenerate input', () => {
-  const target = (range: string) => ({
+  const target = (range: string): AnalysisTarget => ({
     name: 'node',
-    source: 'engines' as const,
-    ranges: [{ package: 'a', version: '1.0.0', range }],
-    intersection: null,
-    conflicts: [],
-    invalidRanges: [{ package: 'a', version: '1.0.0', range }],
-    latestRanges: [],
-    latestIntersection: null,
-    latestConflicts: [],
-    latestInvalidRanges: []
+    source: 'engines',
+    installed: {
+      ranges: [{ package: 'a', version: '1.0.0', range }],
+      verdict: { kind: 'none' },
+      invalid: [{ package: 'a', version: '1.0.0', range }]
+    },
+    latest: { ranges: [], verdict: { kind: 'none' }, invalid: [] }
   })
 
   it('removes control characters from third-party text', () => {

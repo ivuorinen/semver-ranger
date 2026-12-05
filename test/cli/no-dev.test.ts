@@ -35,6 +35,20 @@ async function runYarnNoDevAt404(lock: string, manifest: Record<string, unknown>
   }
 }
 
+/**
+ * Runs the CLI, requires exit code 0, and returns the first target's installed
+ * verdict. The tests that only check that verdict each spelled these lines
+ * out, and MegaLinter's jscpd failed the PR on the copies.
+ * @param {string} dir The project directory.
+ * @param {string[]} args The command-line arguments.
+ * @returns {Promise<unknown>} The verdict, or undefined when there is no target.
+ */
+async function firstVerdict(dir: string, args: string[]): Promise<unknown> {
+  const result = await run(dir, args)
+  assert.strictEqual(result.code, 0, result.stderr)
+  return parseJson(result.stdout).targets[0]?.installed.verdict
+}
+
 describe('--no-dev', () => {
   const packages = lockfile({
     'node_modules/prod': { version: '1.0.0', engines: { node: '>=10' } },
@@ -50,10 +64,8 @@ describe('--no-dev', () => {
       'sub/node_modules/prod/package.json': engines('>=10'),
       'sub/node_modules/tool/package.json': engines('>=99')
     })
-    const result = await run(dir, ['sub/yarn.lock', '--offline', '--no-dev', '--json'])
-    assert.strictEqual(result.code, 0, result.stderr)
-    const [target] = parseJson(result.stdout).targets
-    assert.strictEqual(target?.intersection, '>=10.0.0')
+    const verdict = await firstVerdict(dir, ['sub/yarn.lock', '--offline', '--no-dev', '--json'])
+    assert.deepStrictEqual(verdict, { kind: 'range', range: '>=10.0.0' })
   })
 
   it('removes dev-only packages from the result', async () => {
@@ -64,10 +76,8 @@ describe('--no-dev', () => {
         devDependencies: { tool: '^1' }
       })
     })
-    const result = await run(dir, ['--offline', '--no-dev', '--json'])
-    assert.strictEqual(result.code, 0, result.stderr)
-    const [target] = parseJson(result.stdout).targets
-    assert.strictEqual(target?.intersection, '>=10.0.0')
+    const verdict = await firstVerdict(dir, ['--offline', '--no-dev', '--json'])
+    assert.deepStrictEqual(verdict, { kind: 'range', range: '>=10.0.0' })
   })
 
   // Regression: yarn.lock records no peers, so without node_modules the filter ran
@@ -92,7 +102,7 @@ describe('--no-dev', () => {
       const result = await run(dir, ['--no-dev', '--json'], { [REGISTRY_ENV]: url })
       assert.strictEqual(result.code, 0, result.stderr)
       const node = parseJson(result.stdout).targets.find(target => target.name === 'node')
-      assert.strictEqual(node?.intersection, '>=0.10.0')
+      assert.deepStrictEqual(node?.installed.verdict, { kind: 'range', range: '>=0.10.0' })
     })
   })
 
@@ -117,6 +127,24 @@ describe('--no-dev', () => {
       assert.strictEqual(result.code, 1)
       assert.match(result.stderr, /--no-dev needs a readable package\.json in .*: .*JSON/u)
     })
+
+    // Regression: package.json was cast unchecked, so `[]` read as a manifest with
+    // no dependencies and every package stayed in as production, exit 0; and a
+    // string devDependencies named no dev package, so dev-only ones stayed in.
+    for (const [content, reason] of [
+      ['[]', 'not a JSON object'],
+      ['{"devDependencies":"b"}', '"devDependencies" is not an object']
+    ]) {
+      it(`fails for ${format} on a package.json holding ${content}`, async () => {
+        const dir = project({ 'yarn.lock': lock, 'package.json': content })
+        const result = await run(dir, ['--offline', '--no-dev', '--json'])
+        assert.strictEqual(result.code, 1)
+        assert.ok(
+          result.stderr.includes(`--no-dev needs a readable package.json in ${dir}: ${reason}\n`),
+          result.stderr
+        )
+      })
+    }
   }
 
   // Regression: --no-dev demanded package.json for every format, although npm's
@@ -143,10 +171,8 @@ describe('--no-dev', () => {
   ]
   for (const [format, files] of lockfileOnly) {
     it(`filters a ${format} lockfile with no package.json beside it`, async () => {
-      const result = await run(project(files), ['--offline', '--no-dev', '--json'])
-      assert.strictEqual(result.code, 0, result.stderr)
-      const [target] = parseJson(result.stdout).targets
-      assert.strictEqual(target?.intersection, '>=10.0.0')
+      const verdict = await firstVerdict(project(files), ['--offline', '--no-dev', '--json'])
+      assert.deepStrictEqual(verdict, { kind: 'range', range: '>=10.0.0' })
     })
   }
 
@@ -155,7 +181,10 @@ describe('--no-dev', () => {
     const result = await run(dir, ['--offline', '--no-dev', '--json'])
     assert.strictEqual(result.code, 0, result.stderr)
     assert.match(result.stderr, /skipping peer detection, package\.json is unusable/u)
-    assert.strictEqual(parseJson(result.stdout).targets[0]?.intersection, '>=10.0.0')
+    assert.deepStrictEqual(parseJson(result.stdout).targets[0]?.installed.verdict, {
+      kind: 'range',
+      range: '>=10.0.0'
+    })
   })
 
   // Regression: Yarn Classic filters after the registry pass, and the lookups of
@@ -170,9 +199,11 @@ describe('--no-dev', () => {
     })
     const result = await run(dir, ['--offline', '--no-dev', '--json'])
     assert.strictEqual(result.code, 0, result.stderr)
-    const { unresolved, latestUncached } = parseJson(result.stdout)
-    assert.deepStrictEqual(unresolved, [{ name: 'a', version: '1.0.0', reason: 'no metadata' }])
-    assert.strictEqual(latestUncached, 1)
+    const { unresolved, registry } = parseJson(result.stdout)
+    assert.deepStrictEqual(unresolved, [
+      { lookup: 'installed', name: 'a', version: '1.0.0', reason: 'no metadata' }
+    ])
+    assert.deepStrictEqual(registry, { mode: 'offline', latestUncached: 1 })
     assert.match(result.stderr, /1 package\(s\) have no metadata offline/u)
     assert.match(result.stderr, /latest data is not cached for 1 package\(s\)/u)
   })
@@ -184,9 +215,11 @@ describe('--no-dev', () => {
     )
     assert.strictEqual(result.code, 0, result.stderr)
     assert.deepStrictEqual(parseJson(result.stdout).unresolved, [
-      { name: 'a', version: '1.0.0', reason: 'HTTP 404' },
-      { name: 'a', version: 'latest', reason: 'HTTP 404' }
+      { lookup: 'installed', name: 'a', version: '1.0.0', reason: 'HTTP 404' },
+      { lookup: 'latest', name: 'a', reason: 'HTTP 404' }
     ])
+    // A latest lookup has no version, and the warning still names it `a@latest`.
+    assert.match(result.stderr, /a@1\.0\.0 \(HTTP 404\), a@latest \(HTTP 404\)\n/u)
   })
 
   // Regression: latest failures were kept by name, so a kept file copy of `a`
@@ -202,7 +235,23 @@ describe('--no-dev', () => {
     )
     assert.strictEqual(result.code, 0, result.stderr)
     assert.deepStrictEqual(parseJson(result.stdout).unresolved, [
-      { name: 'a', version: '1.0.0', reason: 'not from a registry' }
+      { lookup: 'installed', name: 'a', version: '1.0.0', reason: 'not from a registry' }
+    ])
+  })
+
+  // Regression: a latest lookup was a failure whose version read `latest`, and a
+  // file package whose lockfile version is `latest` matched it. The filter took
+  // its failure for a latest lookup of a name no registry copy keeps, and
+  // dropped it, so its unknown constraints went unreported.
+  it('keeps the failure of a kept file package whose version reads latest', async () => {
+    const dir = project({
+      'yarn.lock': '"local@file:./local":\n  version "latest"\n',
+      'package.json': JSON.stringify({ dependencies: { local: 'file:./local' } })
+    })
+    const result = await run(dir, ['--offline', '--no-dev', '--json'])
+    assert.strictEqual(result.code, 0, result.stderr)
+    assert.deepStrictEqual(parseJson(result.stdout).unresolved, [
+      { lookup: 'installed', name: 'local', version: 'latest', reason: 'not from a registry' }
     ])
   })
 
@@ -222,8 +271,8 @@ describe('--no-dev', () => {
     })
     const result = await run(dir, ['--no-dev', '--json'], {}, [stalled])
     assert.strictEqual(result.code, 0, result.stderr)
-    const { unresolved, skipped } = parseJson(result.stdout)
-    assert.deepStrictEqual([unresolved.length, skipped], [22, 0])
+    const { unresolved, registry } = parseJson(result.stdout)
+    assert.deepStrictEqual([unresolved.length, registry], [22, { mode: 'online', skipped: 0 }])
     assert.ok(!result.stderr.includes('not looked up'), result.stderr)
   })
 })
@@ -240,6 +289,18 @@ describe('warnings about missing constraints', () => {
     const result = await run(dir, ['--offline', '--json'])
     assert.strictEqual(result.code, 0)
     assert.match(result.stderr, /skipping peer detection/u)
+  })
+
+  // Regression: a package.json holding null was taken for a missing one, so peer
+  // detection was skipped without a word.
+  it('warns when package.json holds null', async () => {
+    const dir = project({ 'package-lock.json': ONE_PACKAGE, 'package.json': 'null' })
+    const result = await run(dir, ['--offline', '--json'])
+    assert.strictEqual(result.code, 0)
+    assert.match(
+      result.stderr,
+      /skipping peer detection, package\.json is unusable: not a JSON object\n/u
+    )
   })
 
   it('warns offline about a package nothing can vouch for', async () => {
@@ -276,11 +337,11 @@ describe('warnings about missing constraints', () => {
         'node_modules/a': { version: '1.0.0' },
         'node_modules/b': { version: '1.0.0' }
       }),
-      '.cache/semver-ranger/versions.json': JSON.stringify({
+      '.cache/semver-ranger/versions-2.json': JSON.stringify({
         'a@1.0.0': { engines: { node: '>=14' } },
         'b@1.0.0': { engines: { node: '>=16' } }
       }),
-      '.cache/semver-ranger/latest.json': cachedLatest({
+      '.cache/semver-ranger/latest-2.json': cachedLatest({
         a: { version: '2.0.0', engines: { node: '>=18' } }
       })
     })
@@ -304,12 +365,12 @@ describe('warnings about missing constraints', () => {
   it('lists the failed lookups in the JSON output', async () => {
     const result = await runOnePackage(notFound)
     assert.strictEqual(result.code, 0)
-    const { unresolved, skipped } = parseJson(result.stdout)
+    const { unresolved, registry } = parseJson(result.stdout)
     assert.deepStrictEqual(unresolved, [
-      { name: 'a', version: '1.0.0', reason: 'HTTP 404' },
-      { name: 'a', version: 'latest', reason: 'HTTP 404' }
+      { lookup: 'installed', name: 'a', version: '1.0.0', reason: 'HTTP 404' },
+      { lookup: 'latest', name: 'a', reason: 'HTTP 404' }
     ])
-    assert.strictEqual(skipped, 0)
+    assert.deepStrictEqual(registry, { mode: 'online', skipped: 0 })
   })
 
   it('does not blame npm v1 for an empty analysis of another lockfile', async () => {

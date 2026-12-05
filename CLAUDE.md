@@ -25,8 +25,10 @@ npm run cov     # Tests with coverage; fails below 100% (this is what CI runs)
 src/
   cli.ts          # Entry point (shebang, parseArgs)
   types.ts        # Shared type definitions
+  guards.ts       # Checks for untrusted JSON/YAML, shared by parsers, registry and cache
   analyzer/       # semver constraint logic (engines, peers, intersect)
   parsers/        # One file per lockfile format: packages and what production installs
+                  # index.ts: FORMATS, each format's parser and package manager
   registry/       # npm registry client + local node_modules fallback
   graph/          # --no-dev filter; format knowledge stays in parsers/
   cache/          # JSON file cache for registry responses
@@ -52,6 +54,6 @@ test/
   - The plugin then runs the first `npm` on the search path, and npm 11.5.1 is the required minimum for trusted publishing
   - To undo the alias, delete the override and the `node_modules/@semantic-release/npm/node_modules/npm` lockfile entry, then run `npm install`
 - **Tools via config packages**: `prettier`, `eslint`, `markdownlint`, `semantic-release` and the `@semantic-release/*` plugins are not declared here; they are hoisted from the `@ivuorinen/*` config packages
-- **Lockfile auto-detection**: `src/parsers/detect.ts` picks the right parser
+- **Lockfile auto-detection**: `src/parsers/detect.ts` names the format; `FORMATS` in `src/parsers/index.ts` gives its parser and manager
 - **Registry fallback**: Tries npm registry first, falls back to local `node_modules`
 - **package.json version**: Read via `createRequire` (ESM workaround for JSON imports)

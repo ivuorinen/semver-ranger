@@ -19,8 +19,8 @@ const root = mkdtempSync(join(tmpdir(), 'semver-ranger-persistence-'))
 process.env.XDG_CACHE_HOME = root
 mkdirSync(getCacheDir(), { recursive: true })
 
-const versionsFile = join(getCacheDir(), 'versions.json')
-const latestFile = join(getCacheDir(), 'latest.json')
+const versionsFile = join(getCacheDir(), 'versions-2.json')
+const latestFile = join(getCacheDir(), 'latest-2.json')
 const cachedAt = Date.now()
 writeFileSync(versionsFile, '{not json')
 writeFileSync(
@@ -30,6 +30,12 @@ writeFileSync(
     "__proto__": { "data": { "version": "1.0.0" }, "cachedAt": ${cachedAt} }
   }`
 )
+// The stores before string and array constraint fields were converted
+writeFileSync(join(getCacheDir(), 'versions.json'), '{ "stale@1.0.0": {} }')
+writeFileSync(
+  join(getCacheDir(), 'latest.json'),
+  `{ "stale": { "data": { "version": "1.0.0" }, "cachedAt": ${cachedAt} } }`
+)
 
 describe('cache persistence across runs', () => {
   after(() => {
@@ -38,6 +44,14 @@ describe('cache persistence across runs', () => {
 
   it('loads entries written by an earlier run', () => {
     assert.deepStrictEqual(getLatestData('express'), { version: '5.0.0' })
+  })
+
+  // Regression: entries in versions.json and latest.json had string and array
+  // constraint fields dropped, and version entries never expire, so read back
+  // they left those constraints out of every later run.
+  it('does not read the stores written before constraint lists were converted', () => {
+    assert.strictEqual(getVersionData('stale@1.0.0'), null)
+    assert.strictEqual(getLatestData('stale'), null)
   })
 
   it('treats a corrupt file as empty', () => {
