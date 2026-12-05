@@ -174,21 +174,30 @@ snapshots:
 })
 
 describe('parsePnpmLockfile constraint fields', () => {
-  // Regression: a scalar `engines` was kept and typed as a map, so it was indexed
-  // by target name like one.
-  it('drops engines and peerDependencies that are not mappings', () => {
-    const content = `lockfileVersion: '9.0'
+  const lockWith = (fields: string): string => `lockfileVersion: '9.0'
 packages:
   old@1.0.0:
-    engines: node >= 0.4
-    peerDependencies: [x]
+${fields}
 snapshots:
   old@1.0.0: {}
 `
-    const [pkg] = parsePnpmLockfile(content)
+
+  // Regression: an `engines` string or a `peerDependencies` list, as old
+  // manifests declare them, was dropped, so the package was left out of the
+  // ranges it constrains with nothing to say so.
+  it('reads engines and peerDependencies given as a string or a list', () => {
+    const [pkg] = parsePnpmLockfile(lockWith('    engines: node >= 0.4\n    peerDependencies: [x]'))
     assert.ok(typeof pkg !== 'undefined')
-    assert.strictEqual(typeof pkg.engines, 'undefined')
-    assert.strictEqual(typeof pkg.peerDependencies, 'undefined')
+    assert.deepStrictEqual(pkg.engines, { node: '>= 0.4' })
+    assert.deepStrictEqual(pkg.peerDependencies, { x: '*' })
+  })
+
+  it('refuses a constraint field that cannot be read, naming the entry', () => {
+    assert.throws(() => parsePnpmLockfile(lockWith('    peerDependencies: ">=16"')), {
+      message:
+        'unrecognised pnpm-lock.yaml: entry "old@1.0.0": ' +
+        '"peerDependencies" entry ">=16" names nothing'
+    })
   })
 })
 

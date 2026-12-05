@@ -6,13 +6,32 @@
  * the module that owns the cache stores, and so each check is written once:
  * four hand-written copies had drifted, and one of them let `null` through.
  */
-import type { Package } from './types.ts'
+import semver from 'semver'
+import type { ConstraintMap, Package } from './types.ts'
 
 /** A manifest's or lockfile entry's constraint fields, as read: anything at all */
 export interface RawConstraints {
   engines?: unknown
   peerDependencies?: unknown
 }
+
+/** The manifest fields the analysis reads constraints from */
+type ConstraintField = 'engines' | 'peerDependencies'
+
+/**
+ * The name that starts an entry of a constraint list. It stops where a range can
+ * start, at an `@` or a space; a scoped name keeps its leading `@`.
+ */
+const LIST_NAME = /^(?:@[^\s/@]+\/)?[^\s@<>=~^|]+/u
+
+/** One constraint field as read: absent, a map of constraints, or why it is neither */
+type FieldRead =
+  { kind: 'absent' } | { kind: 'read'; map: ConstraintMap } | { kind: 'unusable'; error: string }
+
+/** A manifest's or lockfile entry's constraint fields, or why one cannot be read */
+export type ConstraintRead =
+  | { kind: 'read'; fields: Pick<Package, 'engines' | 'peerDependencies'> }
+  | { kind: 'unusable'; error: string }
 
 /**
  * Narrows a parsed JSON or YAML value to an object with string keys.
@@ -65,22 +84,98 @@ export function optionalString(value: unknown, message: string): string | undefi
 }
 
 /**
- * Keeps the constraint fields that are objects, the only shape the analysis can
- * index by target name.
+ * Turns a constraint list into a map, as npm 1.x did: `node >=0.8` and
+ * `react@^16` name their range, and a bare name allows any version. CommonJS
+ * lists such as `["v8", "node"]` name engines, so a list entry is never taken
+ * for a node range.
+ * @param {ConstraintField} field The field the list came from.
+ * @param {unknown[]} entries The list.
+ * @returns {FieldRead} The map, or why an entry has no place in one.
+ */
+function listToMap(field: ConstraintField, entries: unknown[]): FieldRead {
+  const map: Record<string, string> = {}
+  for (const entry of entries) {
+    if (typeof entry !== 'string') {
+      return { kind: 'unusable', error: `"${field}" has an entry that is not a string` }
+    }
+    const text = entry.trim()
+    if (text === '') continue
+    const name = LIST_NAME.exec(text)?.[0]
+    if (typeof name === 'undefined') {
+      return { kind: 'unusable', error: `"${field}" entry ${JSON.stringify(text)} names nothing` }
+    }
+    if (Object.hasOwn(map, name)) {
+      return { kind: 'unusable', error: `"${field}" names ${JSON.stringify(name)} twice` }
+    }
+    // What follows the name, less the `@` of `react@^16`
+    const range = text.slice(name.length).trim().replace(/^@/u, '').trim()
+    map[name] = range === '' ? '*' : range
+  }
+  return { kind: 'read', map }
+}
+
+/**
+ * Reads one constraint field into the map the analysis indexes by target name.
  *
- * Old manifests and lockfile entries declare `engines` as a string or an array.
- * No real target name finds anything in one, so dropping it loses nothing the
- * analysis used. Kept, it was indexed anyway: `"x"` under the --check target
- * `length` yielded 1, reported as the unparseable range "not a string: 1", and
- * a stored copy failed the cache's read check on every later run.
+ * Old manifests declare a field as a string or an array, and npm 1.x read both:
+ * an `engines` string that is a valid range is the node range, and any other
+ * string is a one-entry list. npm split a dependency string on whitespace and
+ * commas, and a `peerDependencies` string is split the same way. Dropped, these
+ * declarations left the package out of a range it constrains, with nothing to
+ * say so. `null` declares nothing, as it did for npm.
+ * @param {ConstraintField} field The field's name.
+ * @param {unknown} value The field's value, as read.
+ * @returns {FieldRead} The field as a map, absent, or why it is neither.
+ */
+function readField(field: ConstraintField, value: unknown): FieldRead {
+  if (typeof value === 'undefined' || value === null) return { kind: 'absent' }
+  if (isRecord(value)) return { kind: 'read', map: value }
+  if (Array.isArray(value)) return listToMap(field, value)
+  if (typeof value !== 'string') {
+    return { kind: 'unusable', error: `"${field}" is not an object, a string or an array` }
+  }
+  if (field === 'peerDependencies') return listToMap(field, value.split(/[\s,]+/u))
+  return semver.validRange(value) === null
+    ? listToMap(field, [value])
+    : { kind: 'read', map: { node: value } }
+}
+
+/**
+ * Reads the constraint fields, converting the string and array forms that old
+ * manifests use (see readField).
+ *
+ * Each field is read whole or not at all. A list entry that is not a string or
+ * names nothing, or a name listed twice, cannot be placed under any target, so
+ * the caller reports it instead of analysing what is left.
  * @param {RawConstraints} data The fields as read.
- * @returns {Pick<Package, 'engines' | 'peerDependencies'>} The fields that are objects.
+ * @returns {ConstraintRead} The fields as maps, or why one cannot be read.
+ */
+export function readConstraints(data: RawConstraints): ConstraintRead {
+  const engines = readField('engines', data.engines)
+  if (engines.kind === 'unusable') return engines
+  const peerDependencies = readField('peerDependencies', data.peerDependencies)
+  if (peerDependencies.kind === 'unusable') return peerDependencies
+  return {
+    kind: 'read',
+    fields: {
+      ...(engines.kind === 'read' && { engines: engines.map }),
+      ...(peerDependencies.kind === 'read' && { peerDependencies: peerDependencies.map })
+    }
+  }
+}
+
+/**
+ * Returns a lockfile entry's constraint fields as maps (see readConstraints).
+ * @param {RawConstraints} data The fields as read.
+ * @param {string} where The entry, for the error message.
+ * @returns {Pick<Package, 'engines' | 'peerDependencies'>} The fields as maps.
+ * @throws {Error} Naming the entry, if a field cannot be read.
  */
 export function constraintFields(
-  data: RawConstraints
+  data: RawConstraints,
+  where: string
 ): Pick<Package, 'engines' | 'peerDependencies'> {
-  return {
-    ...(isRecord(data.engines) && { engines: data.engines }),
-    ...(isRecord(data.peerDependencies) && { peerDependencies: data.peerDependencies })
-  }
+  const read = readConstraints(data)
+  if (read.kind === 'unusable') throw new Error(`${where}: ${read.error}`)
+  return read.fields
 }

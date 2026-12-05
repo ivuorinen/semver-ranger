@@ -198,9 +198,11 @@ example `ECONNREFUSED` or `ENOTFOUND`. Lookups that never reach the network
 report `not from a registry` (a git, tarball, path or workspace package with no
 lockfile or `node_modules` data) or `no metadata` (`--offline`, with nothing
 cached and no constraints in the lockfile), and a latest-release answer without
-a version reports `no version in response`. A `.npmrc` that exists but cannot be
-read stops the run with exit code `1` before any request is sent: skipping it
-would send private scoped package names to the default registry.
+a version reports `no version in response`. An answer whose `engines` or
+`peerDependencies` cannot be read (see [How it works](#how-it-works)) reports
+why, for example `"engines" entry ">=0.4" names nothing`. A `.npmrc` that exists
+but cannot be read stops the run with exit code `1` before any request is sent:
+skipping it would send private scoped package names to the default registry.
 
 Packages installed from git, a tarball URL or a local path, and workspace
 members, are never looked up: the registry could only fail, or answer for an
@@ -227,7 +229,8 @@ on Windows, and `~/.cache/semver-ranger` elsewhere. Latest-version data expires
 after 24 hours. Data for a specific version is kept for up to 50,000 versions,
 and the oldest are dropped first beyond that. Deleting the directory is always
 safe. `--offline` warns when latest data is not cached for some packages,
-because the latest ranges then leave those packages out.
+because the latest ranges then leave those packages out. Data cached before 7.0
+is not read: it left out constraints declared as strings or arrays.
 
 ---
 
@@ -239,10 +242,17 @@ lockfile path and parses all resolved packages from it. Second, it resolves
 `node_modules`, then queries the npm registry for every package installed from a
 registry unless `--offline` is set. Registry data takes precedence, and data
 from `node_modules` and the lockfile fills the gaps (responses are stored in a
-flat-file cache so repeated runs are fast). Third, it computes the semver
-intersection of all constraints for each analysis target (the Node.js engine, or
-a specific peer package). Finally, it renders the result as a text table or
-JSON.
+flat-file cache so repeated runs are fast). Old manifests declare `engines` or
+`peerDependencies` as a string or an array, and these are read as npm 1.x read
+them: an `engines` string that is a valid range is the node range, and any other
+string or array entry names an engine or package, then its range (`node >=0.8`,
+`react@^16`); a bare name allows any version. A `peerDependencies` string is
+split on spaces and commas. An entry that is not a string or names nothing, or a
+name listed twice, fails the registry lookup, stops the run with exit code `1`
+when it is in the lockfile, and makes a `node_modules` manifest count as
+unreadable. Third, it computes the semver intersection of all constraints for
+each analysis target (the Node.js engine, or a specific peer package). Finally,
+it renders the result as a text table or JSON.
 
 ## Requirements
 

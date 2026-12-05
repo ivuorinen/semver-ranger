@@ -60,13 +60,15 @@ function installName(key: string): string {
  * @param {Record<string, unknown>} entry The lockfile entry.
  * @param {string} version The entry's version.
  * @returns {Package} The parsed package.
- * @throws {Error} If `name` or `resolved` is present and not a string.
+ * @throws {Error} If `name` or `resolved` is present and not a string, or a
+ * constraint field cannot be read (see constraintFields).
  */
 function v2Package(key: string, entry: Record<string, unknown>, version: string): Package {
   const at = JSON.stringify(key)
   const recorded = optionalString(entry.name, `${LOCK} "name" of ${at} is not a string`)
   const resolved = optionalString(entry.resolved, `${LOCK} "resolved" of ${at} is not a string`)
-  const metadata = { version, ...constraintFields(entry), hasMetadata: true as const }
+  const constraints = constraintFields(entry, `${LOCK} entry ${at}`)
+  const metadata = { version, ...constraints, hasMetadata: true as const }
   if (!key.includes(NODE_MODULES)) {
     return { name: recorded ?? key.replace(FOLDER_PREFIX, ''), unpublished: true, ...metadata }
   }

@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
-import { constraintFields, isRecord, type RawConstraints } from '../guards.ts'
+import { isRecord } from '../guards.ts'
 import type { ConstraintMap } from '../types.ts'
 
 const TTL_24H = 24 * 60 * 60 * 1000
@@ -92,19 +92,23 @@ function setEntry(store: Store, key: string, value: CachedManifest | LatestEntry
 
 /**
  * Returns the singleton store for immutable version manifests.
+ *
+ * The `-2` files replace `versions.json` and `latest.json`, whose entries had
+ * string and array constraint fields dropped. Version entries never expire, so
+ * read back, those would have left the dropped constraints out of every later run.
  * @returns {Store} The versions cache store.
  */
 function versionsCache(): Store {
-  versionsStore ??= openStore('versions')
+  versionsStore ??= openStore('versions-2')
   return versionsStore
 }
 
 /**
- * Returns the singleton store for latest-version data.
+ * Returns the singleton store for latest-version data (see versionsCache).
  * @returns {Store} The latest-version cache store.
  */
 function latestCache(): Store {
-  latestStore ??= openStore('latest')
+  latestStore ??= openStore('latest-2')
   return latestStore
 }
 
@@ -149,16 +153,17 @@ export function getVersionData(key: string): CachedManifest | null {
 /**
  * Stores manifest data for a specific package version in the cache.
  *
- * Returns what was stored so the fetching run analyses exactly what later runs
- * read back; returning the raw manifest let the two disagree.
+ * Takes constraint fields already read into maps (see readConstraints), the only
+ * shape the read check accepts: a raw manifest stored as-is was rejected on read
+ * and refetched on every run. Returns what was stored so the fetching run
+ * analyses exactly what later runs read back.
  * @param {string} key Cache key in the format "name@version".
- * @param {RawConstraints} data The manifest data to cache.
+ * @param {CachedManifest} data The manifest's constraint fields.
  * @returns {CachedManifest} The stored entry.
  */
-export function setVersionData(key: string, data: RawConstraints): CachedManifest {
-  const entry = constraintFields(data)
-  setEntry(versionsCache(), key, entry)
-  return entry
+export function setVersionData(key: string, data: CachedManifest): CachedManifest {
+  setEntry(versionsCache(), key, data)
+  return data
 }
 
 /**
@@ -201,18 +206,19 @@ export function getLatestData(name: string): (CachedManifest & { version: string
  *
  * The timestamp is not a parameter: only tests passed one, and a caller could
  * otherwise backdate or future-date an entry past the 24-hour expiry. Like
- * setVersionData, it returns what was stored.
+ * setVersionData, it takes fields already read into maps and returns what was
+ * stored.
  * @param {string} name Package name.
- * @param {RawConstraints & { version: string }} data Latest manifest data to cache.
+ * @param {CachedManifest & { version: string }} data The latest version and its
+ * constraint fields.
  * @returns {CachedManifest & { version: string }} The stored data.
  */
 export function setLatestData(
   name: string,
-  data: RawConstraints & { version: string }
+  data: CachedManifest & { version: string }
 ): CachedManifest & { version: string } {
-  const stored = { version: data.version, ...constraintFields(data) }
-  setEntry(latestCache(), name, { data: stored, cachedAt: Date.now() })
-  return stored
+  setEntry(latestCache(), name, { data, cachedAt: Date.now() })
+  return data
 }
 
 /**

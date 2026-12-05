@@ -187,7 +187,7 @@ describe('registry stage', () => {
       const result = await run(dir, ['--no-dev'], { [REGISTRY_ENV]: url })
       assert.strictEqual(result.code, 1)
       assert.match(result.stderr, /Error: --no-dev cannot read the workspaces field/u)
-      const saved = readFileSync(join(dir, '.cache/semver-ranger/versions.json'), 'utf8')
+      const saved = readFileSync(join(dir, '.cache/semver-ranger/versions-2.json'), 'utf8')
       assert.ok(`${url}|a@1.0.0` in (JSON.parse(saved) as object), saved)
     })
   })
@@ -259,7 +259,7 @@ describe('registry stage', () => {
       } finally {
         child.kill()
       }
-      const saved = readFileSync(join(dir, '.cache/semver-ranger/versions.json'), 'utf8')
+      const saved = readFileSync(join(dir, '.cache/semver-ranger/versions-2.json'), 'utf8')
       assert.ok(`${url}|p0@1.0.0` in (JSON.parse(saved) as object), saved)
     })
   })

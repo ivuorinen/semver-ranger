@@ -137,19 +137,33 @@ describe('parseYarnBerryLockfile peerDependencies', () => {
     assert.deepStrictEqual(pkg.peerDependencies, { react: '18', vue: '3.0' })
   })
 
-  // Regression: a scalar `peerDependencies` was kept and typed as a map, so a
-  // --check target such as `length` read a property of the string.
-  it('drops peerDependencies that are not a mapping', () => {
+  // Regression: a `peerDependencies` string, as old manifests declare it, was
+  // dropped, so the package was left out of the ranges it constrains with
+  // nothing to say so. Kept as a string, a --check target such as `length` had
+  // read a property of it.
+  it('reads peerDependencies given as a string', () => {
     const content = `__metadata:
   version: 8
 
 "a@npm:^1":
   version: 1.0.0
-  peerDependencies: react
+  peerDependencies: react@^16
 `
     const [pkg] = parseYarnBerryLockfile(content)
     assert.ok(typeof pkg !== 'undefined')
-    assert.strictEqual(typeof pkg.peerDependencies, 'undefined')
+    assert.deepStrictEqual(pkg.peerDependencies, { react: '^16' })
+  })
+
+  it('refuses peerDependencies that cannot be read, naming the entry', () => {
+    const content = `"a@npm:^1":
+  version: 1.0.0
+  peerDependencies: [react, react]
+`
+    assert.throws(() => parseYarnBerryLockfile(content), {
+      message:
+        'Failed to parse yarn berry lockfile: entry "a@npm:^1": ' +
+        '"peerDependencies" names "react" twice'
+    })
   })
 })
 

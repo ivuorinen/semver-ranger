@@ -52,7 +52,7 @@ describe('command line', () => {
       'package-lock.json': lockfile({
         'node_modules/a': { version: '1.0.0', engines: { node: '>=20' } }
       }),
-      '.cache/semver-ranger/latest.json': cachedLatest({ a: { version: '1.0.0' } })
+      '.cache/semver-ranger/latest-2.json': cachedLatest({ a: { version: '1.0.0' } })
     })
     const result = await run(dir, ['--offline', '--json'])
     assert.strictEqual(result.code, 0, result.stderr)

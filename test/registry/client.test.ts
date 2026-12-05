@@ -161,6 +161,51 @@ describe('registry client', () => {
     }
   })
 
+  // Regression: an `engines` string or a `peerDependencies` array in a registry
+  // manifest was dropped before it reached the cache, so the package was left
+  // out of the ranges it constrains with nothing to say so.
+  it('reads string and array constraint fields in registry manifests', async () => {
+    const { resolveOnline } = await import('../../src/registry/client.ts')
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = makeDualFetch(
+      { engines: 'node >= 0.4', peerDependencies: ['react@^16'] },
+      { version: '2.0.0', engines: ['node >=0.8'] }
+    )
+    try {
+      const { packages, failures } = await resolveOnline(
+        [{ name: `test-legacy-fields-${Date.now()}`, version: '1.0.0' }],
+        online
+      )
+      assert.deepStrictEqual(failures, [])
+      assert.deepStrictEqual(packages[0].engines, { node: '>= 0.4' })
+      assert.deepStrictEqual(packages[0].peerDependencies, { react: '^16' })
+      assert.deepStrictEqual(packages[0].latest, { version: '2.0.0', engines: { node: '>=0.8' } })
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('fails a lookup whose constraint field cannot be read, naming why', async () => {
+    const { resolveOnline } = await import('../../src/registry/client.ts')
+    const originalFetch = globalThis.fetch
+    const name = `test-unreadable-fields-${Date.now()}`
+    globalThis.fetch = makeDualFetch(
+      { engines: 7 },
+      { version: '2.0.0', peerDependencies: ['>=16'] }
+    )
+    try {
+      const { packages, failures } = await resolveOnline([{ name, version: '1.0.0' }], online)
+      assert.deepStrictEqual(labels(failures).toSorted(), [
+        `${name}@1.0.0 ("engines" is not an object, a string or an array)`,
+        `${name}@latest ("peerDependencies" entry ">=16" names nothing)`
+      ])
+      assert.strictEqual(typeof packages[0].engines, 'undefined')
+      assert.strictEqual(typeof packages[0].latest, 'undefined')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
   // Regression: --offline skipped the cache, so cached constraints went unused.
   it('offline mode enriches from cache instead of skipping', async () => {
     const { setVersionData, setLatestData } = await import('../../src/cache/index.ts')

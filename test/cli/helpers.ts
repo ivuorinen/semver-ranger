@@ -51,7 +51,7 @@ export function lockfile(packages: Record<string, unknown>): string {
 /**
  * Serialises a latest-data cache holding a fresh entry for each package.
  * @param {Record<string, object>} manifests Latest manifest by package name.
- * @returns {string} The latest.json text.
+ * @returns {string} The latest-2.json text.
  */
 export function cachedLatest(manifests: Record<string, object>): string {
   const entries = Object.entries(manifests).map(([name, data]) => [

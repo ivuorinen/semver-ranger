@@ -150,7 +150,10 @@ export function parseYarnBerryLockfile(content: string): Package[] {
     result.push({
       name,
       version,
-      ...constraintFields({ peerDependencies: entry.peerDependencies }),
+      ...constraintFields(
+        { peerDependencies: entry.peerDependencies },
+        `${BERRY} entry ${JSON.stringify(key)}`
+      ),
       ...(aliased && { alias: first.name }),
       ...(!fromRegistry(range) && { unpublished: true })
     })

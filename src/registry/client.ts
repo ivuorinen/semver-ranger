@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Package } from '../types.ts'
 import { getVersionData, setVersionData, getLatestData, setLatestData } from '../cache/index.ts'
-import { isRecord } from '../guards.ts'
+import { isRecord, readConstraints } from '../guards.ts'
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
 // npm exports a non-default `registry` to the processes it starts, but never
@@ -309,6 +309,10 @@ async function fetchDocument(
 /**
  * Fetches manifest data for a specific package version from the registry and
  * caches it. The caller has already found no cache entry.
+ *
+ * String and array constraint fields are converted (see readConstraints). A
+ * field that cannot be read fails the lookup with the reason, so the package is
+ * reported instead of analysed without its constraints.
  * @param {Package} pkg The package to look up.
  * @param {string} cacheKey Where the manifest is cached.
  * @param {LookupContext} context Shared state for this run.
@@ -321,21 +325,21 @@ async function fetchManifest(
   context: LookupContext,
   tally: Tally
 ): Promise<Constraints | null> {
-  const data = await fetchDocument(
-    { lookup: 'installed', name: pkg.name, version: pkg.version },
-    context,
-    tally
-  )
+  const target = { lookup: 'installed', name: pkg.name, version: pkg.version } as const
+  const data = await fetchDocument(target, context, tally)
   if (data === null) return null
-  return setVersionData(cacheKey, {
-    engines: data.engines,
-    peerDependencies: data.peerDependencies
-  })
+  const read = readConstraints(data)
+  if (read.kind === 'unusable') {
+    context.failures.push({ ...target, reason: read.error })
+    return null
+  }
+  return setVersionData(cacheKey, read.fields)
 }
 
 /**
  * Fetches the latest version manifest for a package from the registry and
- * caches it. Called through fetchLatestOnce.
+ * caches it. Called through fetchLatestOnce. Constraint fields are read as in
+ * fetchManifest.
  * @param {string} name The package name.
  * @param {string} cacheKey Where the latest manifest is cached.
  * @param {LookupContext} context Shared state for this run.
@@ -354,11 +358,12 @@ async function fetchLatest(
     context.failures.push({ lookup: 'latest', name, reason: 'no version in response' })
     return null
   }
-  return setLatestData(cacheKey, {
-    version: data.version,
-    engines: data.engines,
-    peerDependencies: data.peerDependencies
-  })
+  const read = readConstraints(data)
+  if (read.kind === 'unusable') {
+    context.failures.push({ lookup: 'latest', name, reason: read.error })
+    return null
+  }
+  return setLatestData(cacheKey, { version: data.version, ...read.fields })
 }
 
 /**

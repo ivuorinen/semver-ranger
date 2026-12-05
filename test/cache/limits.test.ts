@@ -29,8 +29,8 @@ const root = mkdtempSync(join(tmpdir(), 'semver-ranger-limits-'))
 process.env.XDG_CACHE_HOME = root
 mkdirSync(getCacheDir(), { recursive: true })
 
-const versionsFile = join(getCacheDir(), 'versions.json')
-const latestFile = join(getCacheDir(), 'latest.json')
+const versionsFile = join(getCacheDir(), 'versions-2.json')
+const latestFile = join(getCacheDir(), 'latest-2.json')
 const DAY_MS = 24 * 60 * 60 * 1000
 
 // Objects, so getVersionData's own shape check cannot hide a missing root check.
@@ -77,7 +77,7 @@ describe('cache files with the wrong shape', () => {
       'mixed-engines@1.0.0': { engines: { node: '>=14', npm: 7 } },
       'valid@1.0.0': { engines: { node: '>=20' } }
     }
-    writeFileSync(join(home, 'semver-ranger', 'versions.json'), JSON.stringify(entries))
+    writeFileSync(join(home, 'semver-ranger', 'versions-2.json'), JSON.stringify(entries))
     const script = `import { getVersionData } from ${JSON.stringify(CACHE_MODULE)}
       const keys = ${JSON.stringify(Object.keys(entries))}
       console.log(JSON.stringify(keys.map(key => getVersionData(key))))`
@@ -96,15 +96,6 @@ describe('cache files with the wrong shape', () => {
     ])
   })
 
-  // Old releases declare engines as a string or an array. Stored as-is, the entry
-  // was rejected on read and refetched on every run.
-  it('stores only fields that are objects, and returns what it stored', () => {
-    const legacy = { engines: ['node >= 0.4'], peerDependencies: { a: '^1' } }
-    const stored = setVersionData('legacy@1.0.0', legacy as never)
-    assert.deepStrictEqual(stored, { peerDependencies: { a: '^1' } })
-    assert.deepStrictEqual(getVersionData('legacy@1.0.0'), stored)
-  })
-
   // Regression: one non-string value made the cache drop the whole object.
   it('round-trips an engines object holding a non-string value', () => {
     const mixed = { engines: { node: '>=14', npm: 7 } }
@@ -112,14 +103,12 @@ describe('cache files with the wrong shape', () => {
     assert.deepStrictEqual(getVersionData('mixed@1.0.0'), mixed)
   })
 
-  it('stores only latest fields that are objects, and returns what it stored', () => {
-    const stored = setLatestData('legacy-latest', {
-      version: '2.0.0',
-      engines: 'node >= 0.4' as never,
-      peerDependencies: { a: '^1' }
-    })
-    assert.deepStrictEqual(stored, { version: '2.0.0', peerDependencies: { a: '^1' } })
-    assert.deepStrictEqual(getLatestData('legacy-latest'), stored)
+  // The registry client reads constraint fields into maps before storing them, so
+  // what is stored is what the fetching run analysed.
+  it('stores latest data as given, and returns what it stored', () => {
+    const data = { version: '2.0.0', engines: { node: '>= 0.4' }, peerDependencies: { a: '^1' } }
+    assert.deepStrictEqual(setLatestData('stored-latest', data), data)
+    assert.deepStrictEqual(getLatestData('stored-latest'), data)
   })
 
   it('drops expired and malformed entries, and caps versions, when writing', t => {
@@ -132,9 +121,9 @@ describe('cache files with the wrong shape', () => {
     assert.strictEqual(flushCache(), null)
 
     const latest = JSON.parse(readFileSync(latestFile, 'utf8')) as Record<string, unknown>
-    // The seeded malformed entries and 'old' go; 'legacy-latest', stored fresh by
+    // The seeded malformed entries and 'old' go; 'stored-latest', stored fresh by
     // an earlier test in this file, stays.
-    assert.deepStrictEqual(Object.keys(latest), ['legacy-latest', 'fresh'])
+    assert.deepStrictEqual(Object.keys(latest), ['stored-latest', 'fresh'])
     const versions = Object.keys(JSON.parse(readFileSync(versionsFile, 'utf8')) as object)
     assert.strictEqual(versions.length, 50_000)
     assert.ok(!versions.includes('pkg-0@1.0.0'), 'the oldest entry should be evicted first')
@@ -167,8 +156,8 @@ describe('cache files with the wrong shape', () => {
     setLatestData('blocked', { version: '1.0.0' })
     try {
       const message = String(flushCache()?.message)
-      assert.match(message, /versions\.json/u, 'the versions store is written first')
-      assert.doesNotMatch(message, /latest\.json/u)
+      assert.match(message, /versions-2\.json/u, 'the versions store is written first')
+      assert.doesNotMatch(message, /latest-2\.json/u)
       const leftovers = readdirSync(getCacheDir()).filter(file => file.endsWith('.tmp'))
       assert.deepStrictEqual(leftovers, [])
     } finally {

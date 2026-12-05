@@ -182,7 +182,7 @@ function readPackage(key: string, metaBlock: PnpmLock['packages'] = {}): LockPac
  * @param {string} content The raw YAML string content of the pnpm-lock.yaml file.
  * @returns {Package[]} Array of parsed packages with version and engine info.
  * @throws {Error} If the lockfile is malformed, older than version 6, or has an
- * entry or version of the wrong type.
+ * entry or version of the wrong type, or a constraint field that cannot be read.
  */
 export function parsePnpmLockfile(content: string): Package[] {
   const lock = readLock(content)
@@ -203,7 +203,7 @@ export function parsePnpmLockfile(content: string): Package[] {
     result.push({
       name,
       version,
-      ...constraintFields(meta),
+      ...constraintFields(meta, `${LOCK} entry ${JSON.stringify(dedupKey)}`),
       ...(described && { hasMetadata: true }),
       ...(unpublished && { unpublished: true })
     })

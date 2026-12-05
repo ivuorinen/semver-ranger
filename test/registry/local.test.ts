@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, before, after } from 'node:test'
 import { resolveLocal } from '../../src/registry/local.ts'
+import type { Package } from '../../src/types.ts'
 
 const tmpBase = mkdtempSync(join(tmpdir(), 'semver-ranger-local-'))
 
@@ -135,20 +136,40 @@ describe('resolveLocal manifest validation', () => {
     })
   }
 
-  // Regression: a scalar constraint field was copied in as-is, typed as a map.
-  // Indexed by a --check target such as `length`, `"x"` yielded 1, reported as
-  // the unparseable range "not a string: 1".
-  for (const field of ['engines', 'peerDependencies'] as const) {
-    it(`keeps the lockfile's ${field} when the installed one is not an object`, () => {
-      const dir = join(tmpBase, `scalar-${field}`)
-      mkdirSync(join(dir, 'node_modules', 'old'), { recursive: true })
-      writeFileSync(
-        join(dir, 'node_modules', 'old', 'package.json'),
-        JSON.stringify({ version: '1.0.0', [field]: 'x' })
-      )
-      const recorded = { other: '^2' }
-      const [pkg] = resolveLocal([{ name: 'old', version: '1.0.0', [field]: recorded }], dir)
-      assert.deepStrictEqual(pkg[field], recorded)
-    })
+  /**
+   * Installs `old@1.0.0` with the given manifest fields and resolves it.
+   * @param {string} label The test directory's name.
+   * @param {Object} fields The manifest's fields beside its version.
+   * @returns {Package} The resolved package, recorded with a peer on `other`.
+   */
+  function resolveOld(label: string, fields: object): Package {
+    const dir = join(tmpBase, label)
+    mkdirSync(join(dir, 'node_modules', 'old'), { recursive: true })
+    writeFileSync(
+      join(dir, 'node_modules', 'old', 'package.json'),
+      JSON.stringify({ version: '1.0.0', ...fields })
+    )
+    const recorded = { name: 'old', version: '1.0.0', peerDependencies: { other: '^2' } }
+    const [pkg] = resolveLocal([recorded], dir)
+    assert.ok(typeof pkg !== 'undefined')
+    return pkg
   }
+
+  // Regression: a constraint string, as old manifests declare one, was copied in
+  // as-is, so a --check target such as `length` read 1 from `"x"`, reported as
+  // the unparseable range "not a string: 1". It is now read as a map.
+  it('reads installed constraint fields given as strings', () => {
+    const pkg = resolveOld('string-fields', { engines: 'node >=0.8', peerDependencies: 'x' })
+    assert.deepStrictEqual(pkg.engines, { node: '>=0.8' })
+    assert.deepStrictEqual(pkg.peerDependencies, { x: '*' })
+  })
+
+  it('ignores a manifest whose constraint field cannot be read', () => {
+    const pkg = resolveOld('unreadable-field', { engines: 7 })
+    assert.deepStrictEqual(pkg, {
+      name: 'old',
+      version: '1.0.0',
+      peerDependencies: { other: '^2' }
+    })
+  })
 })

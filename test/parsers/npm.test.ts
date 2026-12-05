@@ -93,20 +93,30 @@ describe('parseNpmLockfile root validation', () => {
 })
 
 describe('parseNpmLockfile constraint fields', () => {
-  // Regression: a scalar `engines` was kept and typed as a map, so it was indexed
-  // by target name like one.
-  it('drops engines and peerDependencies that are not objects', () => {
-    const lock = {
+  const lockWith = (entry: object): string =>
+    JSON.stringify({
       lockfileVersion: 3,
-      packages: {
-        '': { name: 'root' },
-        'node_modules/old': { version: '1.0.0', engines: 'node >= 0.4', peerDependencies: ['x'] }
-      }
-    }
-    const [pkg] = parseNpmLockfile(JSON.stringify(lock))
+      packages: { '': { name: 'root' }, 'node_modules/old': { version: '1.0.0', ...entry } }
+    })
+
+  // Regression: an `engines` string or a `peerDependencies` array, as old
+  // manifests declare them, was dropped, so the package was left out of the
+  // ranges it constrains with nothing to say so.
+  it('reads engines and peerDependencies given as a string or an array', () => {
+    const [pkg] = parseNpmLockfile(
+      lockWith({ engines: 'node >= 0.4', peerDependencies: ['x@^1', 'y'] })
+    )
     assert.ok(typeof pkg !== 'undefined')
-    assert.strictEqual(typeof pkg.engines, 'undefined')
-    assert.strictEqual(typeof pkg.peerDependencies, 'undefined')
+    assert.deepStrictEqual(pkg.engines, { node: '>= 0.4' })
+    assert.deepStrictEqual(pkg.peerDependencies, { x: '^1', y: '*' })
+  })
+
+  it('refuses a constraint field that cannot be read, naming the entry', () => {
+    assert.throws(() => parseNpmLockfile(lockWith({ engines: ['node >=0.4', 7] })), {
+      message:
+        'unrecognised package-lock.json: entry "node_modules/old": ' +
+        '"engines" has an entry that is not a string'
+    })
   })
 })
 

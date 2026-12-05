@@ -329,11 +329,11 @@ describe('warnings about missing constraints', () => {
         'node_modules/a': { version: '1.0.0' },
         'node_modules/b': { version: '1.0.0' }
       }),
-      '.cache/semver-ranger/versions.json': JSON.stringify({
+      '.cache/semver-ranger/versions-2.json': JSON.stringify({
         'a@1.0.0': { engines: { node: '>=14' } },
         'b@1.0.0': { engines: { node: '>=16' } }
       }),
-      '.cache/semver-ranger/latest.json': cachedLatest({
+      '.cache/semver-ranger/latest-2.json': cachedLatest({
         a: { version: '2.0.0', engines: { node: '>=18' } }
       })
     })
