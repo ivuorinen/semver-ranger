@@ -163,6 +163,21 @@ describe('choosing a lockfile', () => {
     assert.deepStrictEqual(target?.installed.verdict, { kind: 'range', range: '>=22.0.0' })
   })
 
+  // Regression: an installed package.json whose constraints could not be read
+  // was left out with nothing on stderr; offline the package was only reported
+  // as having no metadata, and the reason never reached the user.
+  it('warns about an installed package.json it leaves out, naming why', async () => {
+    const dir = project({
+      'package-lock.json': ONE_PACKAGE,
+      'node_modules/a/package.json': '{"version":"1.0.0","engines":7}'
+    })
+    const result = await run(dir, ['--offline'])
+    assert.strictEqual(result.code, 0, result.stderr)
+    const file = join('node_modules', 'a', 'package.json')
+    const warning = `Warning: ignoring ${file}: "engines" is not an object, a string or an array`
+    assert.ok(result.stderr.includes(warning), result.stderr)
+  })
+
   // The format decides the package manager, and so which engines entry besides
   // node is analysed.
   for (const [label, file, content, manager] of formats.filter(([, , , name]) => name !== 'npm')) {

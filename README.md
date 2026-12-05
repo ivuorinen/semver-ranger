@@ -249,10 +249,12 @@ string or array entry names an engine or package, then its range (`node >=0.8`,
 `react@^16`); a bare name allows any version. A `peerDependencies` string is
 split on spaces and commas. An entry that is not a string or names nothing, or a
 name listed twice, fails the registry lookup, stops the run with exit code `1`
-when it is in the lockfile, and makes a `node_modules` manifest count as
-unreadable. Third, it computes the semver intersection of all constraints for
-each analysis target (the Node.js engine, or a specific peer package). Finally,
-it renders the result as a text table or JSON.
+when it is in the lockfile, and makes a `node_modules` manifest unreadable. An
+unreadable `node_modules` manifest, including one that is not a JSON object, is
+left out with a warning that names the file and the reason. Third, it computes
+the semver intersection of all constraints for each analysis target (the Node.js
+engine, or a specific peer package). Finally, it renders the result as a text
+table or JSON.
 
 ## Requirements
 

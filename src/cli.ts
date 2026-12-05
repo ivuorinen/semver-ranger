@@ -275,8 +275,12 @@ async function main(): Promise<void> {
 
   // Pass 1: local node_modules
   const localSpinner = createPhaseSpinner('Reading local packages')
-  packages = resolveLocal(packages, projectDir)
+  const local = resolveLocal(packages, projectDir)
+  packages = local.packages
   localSpinner.succeed('Reading local packages')
+  for (const { file, error } of local.ignored) {
+    report(`Warning: ignoring ${oneLine(`${file}: ${error}`)}`)
+  }
 
   const manifest = readProjectManifest(projectDir)
 
